@@ -1,14 +1,18 @@
 [workspace]
-authors = ["ehsanmok <ehsanmok@users.noreply.github.com>"]
-channels = ["https://conda.modular.com/max", "conda-forge"]
+authors = ["ehsanmok <6980212+ehsanmok@users.noreply.github.com>"]
+channels = [
+  "https://prefix.dev/mojo-forge",
+  "https://conda.modular.com/max",
+  "conda-forge",
+]
 name = "tempo"
-platforms = ["linux-64", "osx-arm64"]
-version = "0.2.3"
+platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
+version = "1.0.0"
 preview = ["pixi-build"]
 
 [package]
 name = "tempo"
-version = "0.2.3"
+version = "1.0.0"
 publish = true
 
 [package.build]
@@ -26,33 +30,44 @@ publish = true
 backend = { name = "pixi-build-rattler-build", version = ">=0.3.13" }
 
 [dependencies]
-tempo = { path = "." }
 mojo = ">=1.3.0,<2.0.0"
+
+[feature.dev]
+platforms = ["linux-64", "osx-arm64"]
 
 [feature.dev.dependencies]
 pre-commit = ">=4.2.0,<5"
-mojodoc = { git = "https://github.com/ehsanmok/mojodoc.git", tag = "v0.1.3" }
+mojodoc = ">=0.3.0,<0.4"
 
 [environments]
-default = { features = ["dev"], solve-group = "default" }
-dev     = { features = ["dev"], solve-group = "default" }
+default = { solve-group = "default" }
+dev     = { features = ["dev"], solve-group = "dev" }
+
+[feature.dev.tasks]
+install-pre-commit = "pre-commit install"
+format             = "mojo format tempo tests examples benchmark"
+docs               = "mojodoc serve ./tempo --open"
+docs-build         = "mojodoc ./tempo --out-dir target/doc --base-url https://ehsanmok.github.io/tempo/"
 
 [tasks]
-# Format
-install-pre-commit = "pre-commit install"
-format = { cmd = "mojo format tempo tests examples benchmark", depends-on = ["install-pre-commit"] }
-
 # Tests
-tests          = "mojo -I . tests/test_timestamp.mojo && mojo -I . tests/test_duration.mojo"
-test-timestamp = "mojo -I . tests/test_timestamp.mojo"
+tests          = "mojo -I . tests/test_duration.mojo && mojo -I . tests/test_calendar.mojo && mojo -I . tests/test_timestamp.mojo && mojo -I . tests/test_codec.mojo && mojo -I . tests/test_instant.mojo && mojo -I . tests/test_timezone.mojo"
 test-duration  = "mojo -I . tests/test_duration.mojo"
+test-calendar  = "mojo -I . tests/test_calendar.mojo"
+test-timestamp = "mojo -I . tests/test_timestamp.mojo"
+test-codec     = "mojo -I . tests/test_codec.mojo"
+test-instant   = "mojo -I . tests/test_instant.mojo"
+test-timezone  = "mojo -I . tests/test_timezone.mojo"
 
 # Examples
-example = "mojo -I . examples/example.mojo"
+example           = "mojo -I . examples/example.mojo"
+example-timezones = "mojo -I . examples/timezones.mojo"
+example-stopwatch = "mojo -I . examples/stopwatch.mojo"
+examples          = "mojo -I . examples/example.mojo && mojo -I . examples/timezones.mojo && mojo -I . examples/stopwatch.mojo"
 
 # Benchmark
 bench = "mojo -I . benchmark/bench.mojo"
 
-# Docs
-docs       = "mojodoc ./tempo --open"
-docs-build = "mojodoc ./tempo --out-dir target/doc --base-url /tempo/"
+# Quality gates (run under lean default env)
+precompile-check = "mojo precompile -Werror tempo -o /tmp/tempo.mojoc && rm -f /tmp/tempo.mojoc"
+format-check     = "bash -c 'mojo format tempo tests examples benchmark && git diff --exit-code tempo tests examples benchmark || (echo \"Error: Code is not formatted. Run \\\"pixi run -e dev format\\\" to fix.\" && exit 1)'"

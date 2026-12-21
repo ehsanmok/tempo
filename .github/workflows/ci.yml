@@ -6,11 +6,13 @@ on:
     paths-ignore:
       - 'README.md'
       - 'LICENSE'
+      - 'docs/**'
   pull_request:
     branches: [main]
     paths-ignore:
       - 'README.md'
       - 'LICENSE'
+      - 'docs/**'
   workflow_dispatch:
 
 concurrency:
@@ -24,6 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Modular supports Ubuntu 22.04 LTS only; GitHub's `ubuntu-latest`
+        # alias (24.04 / glibc 2.39) crashes Mojo's JIT runtime.
+        # https://docs.modular.com/max/packages/#system-requirements
         os: [ubuntu-22.04, macos-15]
 
     steps:
@@ -34,8 +39,18 @@ jobs:
         with:
           # Pinned so CI is reproducible; bump together with the setup-pixi action.
           pixi-version: v0.83.0
+          environments: default
           cache: false
           post-cleanup: false
 
+      - name: Verify warning-free compilation
+        run: pixi run precompile-check
+
       - name: Run tests
         run: pixi run tests
+
+      - name: Run examples
+        run: pixi run examples
+
+      - name: Check formatting
+        run: pixi run format-check

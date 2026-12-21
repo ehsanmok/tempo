@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="tempo logo">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171a26"/>
+      <stop offset="55%" stop-color="#0d1018"/>
+      <stop offset="100%" stop-color="#07090e"/>
+    </linearGradient>
+
+    <linearGradient id="rim" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.6"/>
+    </linearGradient>
+
+    <radialGradient id="glow" cx="50%" cy="46%" r="40%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.24"/>
+      <stop offset="65%" stop-color="#14b8a6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0d1018" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="arcGrad" x1="28" y1="22" x2="100" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="45%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+
+    <linearGradient id="handGrad" x1="64" y1="30" x2="88" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#14b8a6"/>
+    </linearGradient>
+
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded squircle tile -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#glow)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" stroke="url(#rim)" stroke-width="2"/>
+
+  <!-- Subtle outer precision dial track -->
+  <circle cx="64" cy="57" r="37" stroke="#94a3b8" stroke-opacity="0.16" stroke-width="2.5"/>
+
+  <!-- 12 chronometer tick marks -->
+  <g stroke="#94a3b8" stroke-opacity="0.38" stroke-width="2" stroke-linecap="round">
+    <line x1="64" y1="16" x2="64" y2="22" stroke="#fbbf24" stroke-opacity="0.9" stroke-width="2.6"/>
+    <line x1="84.5" y1="21.5" x2="81.5" y2="26.7"/>
+    <line x1="99.5" y1="36.5" x2="94.3" y2="39.5"/>
+    <line x1="105" y1="57" x2="99" y2="57" stroke="#cbd5e1" stroke-opacity="0.65" stroke-width="2.4"/>
+    <line x1="99.5" y1="77.5" x2="94.3" y2="74.5"/>
+    <line x1="84.5" y1="92.5" x2="81.5" y2="87.3"/>
+    <line x1="64" y1="98" x2="64" y2="92" stroke="#cbd5e1" stroke-opacity="0.65" stroke-width="2.4"/>
+    <line x1="43.5" y1="92.5" x2="46.5" y2="87.3"/>
+    <line x1="28.5" y1="77.5" x2="33.7" y2="74.5"/>
+    <line x1="23" y1="57" x2="29" y2="57" stroke="#cbd5e1" stroke-opacity="0.65" stroke-width="2.4"/>
+    <line x1="28.5" y1="36.5" x2="33.7" y2="39.5"/>
+    <line x1="43.5" y1="21.5" x2="46.5" y2="26.7"/>
+  </g>
+
+  <!-- Sweeping 270-degree amber chronometer arc -->
+  <path
+    d="M64 25 A32 32 0 1 1 35.5 71.5"
+    stroke="url(#arcGrad)"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    filter="url(#softGlow)"
+  />
+
+  <!-- Stylized 'T' crossbar + vertical stem + nanosecond sweep hand -->
+  <path
+    d="M47 45 H81"
+    stroke="#fef3c7"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M64 45 V74"
+    stroke="url(#arcGrad)"
+    stroke-width="6"
+    stroke-linecap="round"
+  />
+  <!-- Teal precision nanosecond sweep needle -->
+  <path
+    d="M64 57 L84 42"
+    stroke="url(#handGrad)"
+    stroke-width="4"
+    stroke-linecap="round"
+    filter="url(#softGlow)"
+  />
+  <circle cx="64" cy="57" r="4.8" fill="#0d1018" stroke="#fef08a" stroke-width="2.6"/>
+
+  <!-- ISO 8601 rhythm bar along base: YYYY - MM - DD · HH:MM:SS · ns -->
+  <g>
+    <rect x="19" y="104" width="21" height="6" rx="3" fill="#fbbf24"/>
+    <rect x="44" y="104" width="11" height="6" rx="3" fill="#f59e0b"/>
+    <rect x="59" y="104" width="11" height="6" rx="3" fill="#ea580c"/>
+    <rect x="74" y="104" width="18" height="6" rx="3" fill="#2dd4bf"/>
+    <rect x="96" y="104" width="13" height="6" rx="3" fill="#38bdf8"/>
+  </g>
+</svg>

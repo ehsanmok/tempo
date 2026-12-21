@@ -1,0 +1,107 @@
+/* tempo v1.0.0 documentation brand styling for mojodoc */
+
+:root {
+  --content-max-width: 940px;
+  --sidebar-width: 288px;
+  --tempo-amber: #f59e0b;
+  --tempo-gold: #fbbf24;
+  --tempo-teal: #14b8a6;
+}
+
+:root, [data-theme="dark"] {
+  --bg-void: #090b10;
+  --bg-deep: #0e1118;
+  --bg-surface: #141824;
+  --bg-raised: #1a2030;
+  --bg-elevated: #232b3e;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-default: rgba(148, 163, 184, 0.24);
+}
+
+[data-theme="light"] {
+  --bg-void: #fafaf9;
+  --bg-deep: #f5f5f4;
+  --bg-surface: #ffffff;
+  --bg-raised: #f8fafc;
+  --bg-elevated: #e7e5e4;
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-default: rgba(15, 23, 42, 0.16);
+}
+
+.logo-img {
+  height: 28px;
+  width: 28px;
+  border-radius: 6px;
+}
+
+/* Keep top navbar links and search bar cleanly separated on every viewport */
+.header-left {
+  flex-shrink: 0;
+}
+
+.header-nav {
+  gap: 0.25rem;
+}
+
+.header-nav-link {
+  white-space: nowrap;
+  padding: 0.25rem 0.6rem;
+}
+
+.header-center {
+  position: static;
+  transform: none;
+  margin-left: auto;
+  margin-right: 1rem;
+  flex-shrink: 1;
+}
+
+.prose p,
+.prose ul,
+.prose ol {
+  max-width: 80ch;
+}
+
+.prose table {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.prose thead {
+  background: var(--bg-raised);
+}
+
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+
+.prose code:not(pre code) {
+  padding: 0.14em 0.4em;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  font-size: 0.88em;
+}
+
+.prose pre {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--border-subtle);
+}
+
+.prose blockquote {
+  border-left: 3px solid var(--tempo-amber);
+  background: color-mix(in srgb, var(--tempo-amber) 8%, transparent);
+}
+
+/* Excalidraw SVG diagrams: let mojodoc v0.3.0 manage .excalidraw-pair display toggling */
+.prose img.excalidraw-img {
+  max-width: 100%;
+  height: auto;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .prose img.excalidraw-dark {
+  border-color: var(--border-default);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.48);
+}

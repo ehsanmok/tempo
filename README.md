@@ -1,141 +1,138 @@
-# tempo
+<p align="center">
+  <img src="docs/logo.svg" alt="tempo logo" width="96" height="96">
+</p>
 
-[![CI](https://github.com/ehsanmok/tempo/actions/workflows/ci.yml/badge.svg)](https://github.com/ehsanmok/tempo/actions)
-[![Docs](https://github.com/ehsanmok/tempo/actions/workflows/docs.yaml/badge.svg)](https://ehsanmok.github.io/tempo)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+<h1 align="center">tempo</h1>
 
-Minimal UTC timestamp and duration types for Mojo.
+<p align="center">
+  <a href="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml"><img src="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://ehsanmok.github.io/tempo/"><img src="https://github.com/ehsanmok/tempo/actions/workflows/docs.yaml/badge.svg?branch=main" alt="Docs"></a>
+  <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-tempo-f59e0b" alt="mojo-forge"></a>
+  <a href="https://www.rfc-editor.org/rfc/rfc8536.html"><img src="https://img.shields.io/badge/RFC%203339%20%C2%B7%20RFC%208536%20%C2%B7%20POSIX-14b8a6" alt="RFC 3339 · RFC 8536 · POSIX"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+</p>
 
-`Timestamp` wraps a single `gettimeofday(2)` FFI call; all calendar arithmetic
-uses Howard Hinnant's public-domain Gregorian algorithm in pure Mojo. `Duration`
-stores a signed second count with a compact human-readable format (`"1d2h30m0s"`).
-
-## Quick Start
+<p align="center">
+  Fast, zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo.<br>
+  Full docs and API reference at <a href="https://ehsanmok.github.io/tempo/">ehsanmok.github.io/tempo</a>.
+</p>
 
 ```mojo
-from tempo import Timestamp, Duration
+from tempo import (
+    Date,
+    DateTime,
+    Disambiguation,
+    Duration,
+    Instant,
+    TimeZone,
+    Timestamp,
+    ZonedDateTime,
+    sleep,
+)
 
-# Current time
-var t = Timestamp.now()
-print(t)               # "2026-04-06T14:30:00Z"
-print(t.unix_secs())   # seconds since epoch
-print(t.unix_ms())     # milliseconds since epoch
+def main() raises:
+    var now = Timestamp.now()                                         # nanosecond UTC (22.4 ns; now_coarse() 3.5 ns)
+    var parsed = Timestamp.parse_rfc3339("2026-04-06T20:00:00+05:30") # 16B SIMD parser (10.7 ns UTC)
+    var http = parsed.format_http_date()                              # "Mon, 06 Apr 2026 14:30:00 GMT"
 
-# Shift forward
-var later = t.add(Duration.from_hours(2))
-print(later.since(t).hours())  # 2
+    comptime LAUNCH = Timestamp.parse_comptime["2026-12-21T00:00:00Z"]()
 
-# Parse and format
-var parsed = Timestamp.parse_iso8601("2026-01-01T00:00:00Z")
-print(parsed.format_iso8601())  # "2026-01-01T00:00:00Z"
+    var ny = TimeZone.load("America/New_York")                        # pure-Mojo RFC 8536 TZif + POSIX TZ
+    var zdt = ZonedDateTime.from_timestamp(parsed, ny)                # 26.0 ns (ArcPointer-shared TZif)
+    print(zdt.format_rfc9557())                                       # 2026-04-06T10:30:00-04:00[America/New_York]
 
-# Duration arithmetic
-var d = Duration.from_hours(1) + Duration.from_minutes(30)
-print(d)          # "1h30m0s"
-print(d.secs())   # 5400
+    var t0 = Instant.now()                                            # monotonic clock (immune to NTP jumps)
+    sleep(Duration.from_millis(10))
+    print("elapsed:", t0.elapsed())                                   # e.g. 10.084211ms
 ```
 
-## Installation
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/simd-codec-pipeline.dark.excalidraw.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/simd-codec-pipeline.excalidraw.svg">
+    <img src="docs/diagrams/simd-codec-pipeline.excalidraw.svg" alt="SIMD RFC 3339 parse and zero-allocation format pipeline" width="100%">
+  </picture>
+</p>
 
-Add `tempo` from [mojo-forge](https://prefix.dev/channels/mojo-forge) to your project's `pixi.toml`:
+## What it includes
+
+`tempo` is implemented in pure Mojo with direct POSIX `libc` calls (`clock_gettime`, `nanosleep`, `open`/`read`/`close`, `readlink`, `getenv`) and zero external runtime dependencies. CI runs on `linux-64`, `linux-aarch64`, and `osx-arm64`.
+
+- **Nanosecond value types (`Timestamp`, `Duration`, `Instant`):** Normalized 16-byte `(Int64, Int32)` structs with branchless arithmetic (`0.62 ns`), SIMD hashing (`2.18 ns`, usable directly in `Dict` and `Set`), Linux `CLOCK_*_COARSE` fast paths (`3.5 ns`), and `EINTR`-safe POSIX `sleep()`.
+- **Explicitly naive civil types (`Date`, `Time`, `DateTime`, `Weekday`):** Branchless Neri-Schneider Euclidean Affine Function (EAF) calendar math (`2.4 ns` `days_to_ymd`, `0.29 ns` `ymd_to_days`), exhaustively verified across all **3,652,425 days** from `0000-01-01` through `9999-12-31`, with ISO 8601 week dates and month-end clamping arithmetic (`Jan 31 + 1m -> Feb 28/29`).
+- **Pure-Mojo IANA timezones (`Offset`, `TimeZone`, `ZonedDateTime`, `TzifData`):** Reads RFC 8536 TZif v1/v2/v3 files directly from `/usr/share/zoneinfo` with path-traversal protection, resolves post-2038 DST via full POSIX TZ rule evaluation (including southern-hemisphere and 30-minute `Australia/Lord_Howe` shifts), handles DST gaps and folds with 4 `Disambiguation` modes (`COMPATIBLE`, `EARLIER`, `LATER`, `REJECT`), and round-trips RFC 9557 IXDTF strings.
+- **SIMD & zero-alloc codecs:** 16-byte SIMD RFC 3339 / ISO 8601 parser (`10.7 ns`), 200-byte 2-digit LUT zero-allocation SSO `format_iso8601()` (`13.9 ns`) and stack-buffer `to_iso8601_bytes()` (`10.9 ns`), RFC 9110 HTTP-date / RFC 2822 / RFC 850 / `asctime()` codecs, locale-free `strftime`/`strptime`, non-raising `try_parse_*`, and compile-time `parse_comptime["..."]()`.
+
+## Install
+
+Add `tempo` from [mojo-forge](https://prefix.dev/channels/mojo-forge/packages/tempo) to your project's `pixi.toml`:
 
 ```toml
 [workspace]
 channels = [
   "https://prefix.dev/mojo-forge",
   "https://conda.modular.com/max",
-  "https://prefix.dev/conda-forge",
+  "conda-forge",
 ]
+platforms = ["linux-64", "linux-aarch64", "osx-arm64"]
 
 [dependencies]
-tempo = ">=0.2.3,<0.3"
+mojo = ">=1.3.0,<2.0.0"
+tempo = ">=1.0.0,<2.0.0"
 ```
-
-Then run:
 
 ```bash
 pixi install
 ```
 
-Requires [pixi](https://pixi.sh) (pulls the compatible Mojo release automatically).
-
-For the latest development version from git (requires `preview = ["pixi-build"]` under `[workspace]`):
+Requires [pixi](https://pixi.sh). To track `main` from git (requires `preview = ["pixi-build"]` under `[workspace]`):
 
 ```toml
 [dependencies]
 tempo = { git = "https://github.com/ehsanmok/tempo.git", branch = "main" }
 ```
 
-## Timestamp vs Duration: When to Use Which
+## Choosing a type
 
-| Need                          | Type        | Example                               |
-|-------------------------------|-------------|---------------------------------------|
-| Wall-clock instant            | `Timestamp` | `Timestamp.now()`                     |
-| Span of time                  | `Duration`  | `Duration.from_days(7)`               |
-| Shift a timestamp             | both        | `t.add(Duration.from_hours(3))`       |
-| Elapsed time between instants | `Duration`  | `b.since(a).minutes()`                |
-| ISO 8601 round-trip           | `Timestamp` | `parse_iso8601` / `format_iso8601`    |
+| Type | Size | Precision / Range | Best for |
+|---|---|---|---|
+| `Timestamp` | 16 B | UTC nanoseconds | Event logs, wire protocols, database timestamps, APIs |
+| `Duration` | 16 B | Signed nanoseconds | Timeouts, spans, compact (`"2h30m"`) & ISO 8601 (`"PT2H30M"`) |
+| `Instant` | 16 B | Monotonic nanoseconds | Latency measurement, stopwatches, deadlines, `sleep()` |
+| `Date` / `Time` / `DateTime` | 8 / 8 / 16 B | Naive civil calendar | Birthdays, billing dates, schedules without a zone |
+| `Offset` | 4 B | Fixed `±23:59:59` | RFC 3339 / RFC 2822 fixed UTC offsets |
+| `TimeZone` / `ZonedDateTime` | 64 / 112 B | IANA TZif + POSIX TZ | Local wall-clock display, DST-aware calendar scheduling, RFC 9557 |
 
-## Example
+## Benchmarks
 
-```mojo
-from tempo import Timestamp, Duration
+Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_memory()` and `keep()`. Reproduce with `pixi run bench` and `python3 benchmark/bench_cpython.py`.
 
-def main() raises:
-    var t = Timestamp.now()
-    print("Now:      ", t)
+| Operation | `tempo v1.0.0` | `tempo v0.2.3` | CPython | Speedup |
+|---|---:|---:|---:|---:|
+| `Timestamp.now()` | **22.4 ns** | 23.4 ns | 249.6 ns | **11.1x** vs CPython |
+| `Timestamp.now_coarse()` | **3.5 ns** | — | 249.6 ns | **70.9x** vs CPython |
+| `parse_rfc3339` (UTC, SIMD) | **10.7 ns** | — | 107.2 ns | **10.0x** vs CPython |
+| `parse_http_date` (RFC 9110) | **18.6 ns** | — | 2,400.3 ns | **129.4x** vs CPython |
+| `format_iso8601` (`String`, SSO) | **13.9 ns** | 254.4 ns | 736.3 ns | **18.3x** vs v0.2.3 · **53.1x** vs CPython |
+| `to_iso8601_bytes` (0-alloc) | **10.9 ns** | 254.4 ns | 736.3 ns | **23.4x** vs v0.2.3 · **67.7x** vs CPython |
+| `to_http_date_bytes` (0-alloc) | **16.9 ns** | — | 1,480.8 ns | **87.8x** vs CPython |
+| `days_to_ymd` / `ymd_to_days` | **2.4 / 0.29 ns** | — | — | **410M / 3.4B ops/s** |
+| `Timestamp.__add__` | **0.62 ns** | 0.38 ns | 60.0 ns | **96.2x** vs CPython |
+| `hash(Timestamp)` | **2.18 ns** | — | 48.4 ns | **22.2x** vs CPython |
+| `ZonedDateTime.from_timestamp` | **26.0 ns** | — | 277.4 ns | **10.7x** vs CPython |
 
-    var d = Duration.from_days(30)
-    var future = t.add(d)
-    print("In 30d:   ", future)
-
-    var elapsed = future.since(t)
-    print("Elapsed:  ", elapsed)    # "30d0h0m0s"
-    print("Days:     ", elapsed.days())  # 30
-
-    # ISO 8601 round-trip
-    var iso = "2026-06-15T10:45:30Z"
-    var parsed = Timestamp.parse_iso8601(iso)
-    print("Parsed:   ", parsed)
-    print("OK:       ", String(parsed) == iso)  # True
-```
-
-Run it:
+## Development & documentation
 
 ```bash
-pixi run example
+pixi run tests            # run all 6 test suites (including 3.65M-day sweep)
+pixi run examples         # run core, timezone/DST, and stopwatch examples
+pixi run bench            # run throughput benchmarks
+pixi run precompile-check # verify warning-free compilation with -Werror
+pixi run -e dev docs      # serve local mojodoc site
 ```
 
-## Performance
-
-Benchmarks on Apple M-series (run `pixi run bench` to reproduce):
-
-| Operation                   | Approx. time |
-|-----------------------------|--------------|
-| `Timestamp.now()`           | < 200 ns     |
-| `from_unix_secs()`          | < 1 ns       |
-| `parse_iso8601()`           | < 10 ns      |
-| `format_iso8601()`          | < 200 ns     |
-| `Duration.from_hours()`     | < 1 ns       |
-| `Duration` arithmetic       | < 1 ns       |
-| `Timestamp.add(d)`          | < 1 ns       |
-| `Timestamp.since(t)`        | < 1 ns       |
-
-Full API reference: [ehsanmok.github.io/tempo](https://ehsanmok.github.io/tempo)
-
-## Development
-
-```bash
-pixi run tests           # all tests
-pixi run test-timestamp  # Timestamp tests
-pixi run test-duration   # Duration tests
-
-pixi run bench           # throughput benchmarks
-pixi run example         # run examples/example.mojo
-
-pixi run -e dev docs     # build + serve API docs locally
-```
+Documentation guides: [Overview](docs/index.md) · [Getting Started](docs/getting-started.md) · [Tutorial](docs/tutorial.md) · [Parsing & Formatting](docs/parsing-and-formatting.md) · [TimeZones & DST](docs/timezones-and-dst.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md).
 
 ## License
 
-[MIT](LICENSE)
+MIT — see [LICENSE](LICENSE).
