@@ -1,0 +1,1196 @@
+"""High-speed SIMD and zero-allocation codecs for RFC 3339, ISO 8601, HTTP-date,
+RFC 2822, and strftime/strptime.
+
+Hot paths:
+- `parse_rfc3339_fast`: 16-byte SIMD load validates all date/time digits and
+  separators in parallel with zero heap allocations.
+- `format_iso8601_buf`: stack-allocated 2-digit LUT formatter writing straight
+  into a caller buffer (zero intermediate Strings).
+- `format_http_date_buf`: fixed 29-byte IMF-fixdate (RFC 9110) formatter.
+"""
+
+from std.collections import Array, Optional
+from tempo._calendar import (
+    days_in_month,
+    days_to_ymd,
+    month_full_name,
+    month_short_name,
+    weekday_from_days,
+    weekday_full_name,
+    weekday_short_name,
+    write_2digits,
+    write_4digits,
+    ymd_to_days,
+)
+from tempo.civil import Date, DateTime, Time
+from tempo.offset import Offset
+
+comptime _SECS_PER_DAY: Int64 = 86400
+
+# Digit-lane mask for the 16-byte prefix "YYYY-MM-DDTHH:MM".
+comptime _ISO16_DIGIT_MASK = SIMD[DType.bool, 16](
+    True,
+    True,
+    True,
+    True,
+    False,
+    True,
+    True,
+    False,
+    True,
+    True,
+    False,
+    True,
+    True,
+    False,
+    True,
+    True,
+)
+
+
+@always_inline
+def _ascii_lower(c: UInt8) -> UInt8:
+    if c >= 65 and c <= 90:
+        return c + 32
+    return c
+
+
+@always_inline
+def _match_ci3(
+    b: Span[UInt8, _], pos: Int, c0: UInt8, c1: UInt8, c2: UInt8
+) -> Bool:
+    return (
+        _ascii_lower(b[pos]) == c0
+        and _ascii_lower(b[pos + 1]) == c1
+        and _ascii_lower(b[pos + 2]) == c2
+    )
+
+
+def _parse_month_abbrev(b: Span[UInt8, _], pos: Int) -> Int:
+    """Parse 3-letter case-insensitive English month name into `1..12` or `-1`.
+    """
+    if pos + 3 > len(b):
+        return -1
+    var c0 = _ascii_lower(b[pos])
+    var c1 = _ascii_lower(b[pos + 1])
+    var c2 = _ascii_lower(b[pos + 2])
+    if c0 == 106:  # 'j'
+        if c1 == 97 and c2 == 110:  # jan
+            return 1
+        if c1 == 117 and c2 == 110:  # jun
+            return 6
+        if c1 == 117 and c2 == 108:  # jul
+            return 7
+        return -1
+    if c0 == 102 and c1 == 101 and c2 == 98:  # feb
+        return 2
+    if c0 == 109 and c1 == 97:  # mar / may
+        if c2 == 114:
+            return 3
+        if c2 == 121:
+            return 5
+        return -1
+    if c0 == 97:  # apr / aug
+        if c1 == 112 and c2 == 114:
+            return 4
+        if c1 == 117 and c2 == 103:
+            return 8
+        return -1
+    if c0 == 115 and c1 == 101 and c2 == 112:  # sep
+        return 9
+    if c0 == 111 and c1 == 99 and c2 == 116:  # oct
+        return 10
+    if c0 == 110 and c1 == 111 and c2 == 118:  # nov
+        return 11
+    if c0 == 100 and c1 == 101 and c2 == 99:  # dec
+        return 12
+    return -1
+
+
+# =============================================================================
+# SIMD RFC 3339 / ISO 8601 Parser
+# =============================================================================
+
+
+@always_inline
+def parse_rfc3339_fast(
+    b: Span[UInt8, _], require_tz: Bool
+) -> Tuple[Int64, Int32, Int32, Bool]:
+    """Parse an RFC 3339 / ISO 8601 timestamp using 16-byte SIMD validation.
+
+    Returns `(utc_secs, nsecs, offset_secs, ok)`. Never allocates on the heap.
+    """
+    var n = len(b)
+    if n < 19:
+        return (0, 0, 0, False)
+
+    var ptr = b.unsafe_ptr()
+    var v = ptr.unsafe_load[width=16, alignment=1](0)
+
+    # Validate structural separators in the 19-byte prefix "YYYY-MM-DDTHH:MM:SS".
+    var sep_dt = v[10]
+    var sep_ok = (
+        v[4] == 45  # '-'
+        and v[7] == 45  # '-'
+        and (sep_dt == 84 or sep_dt == 116 or sep_dt == 32)  # 'T' / 't' / ' '
+        and v[13] == 58  # ':'
+        and ptr[unsafe_offset=16] == 58  # ':'
+    )
+    if not sep_ok:
+        return (0, 0, 0, False)
+
+    # Parallel SIMD digit validation across all 12 digit lanes in v[0..16).
+    var d = v - SIMD[DType.uint8, 16](48)
+    var bad_vec = d.gt(9) & _ISO16_DIGIT_MASK
+    var s0 = ptr[unsafe_offset=17] - 48
+    var s1 = ptr[unsafe_offset=18] - 48
+    if bad_vec.reduce_or() or s0 > 9 or s1 > 9:
+        return (0, 0, 0, False)
+
+    var year = (
+        Int64(d[0]) * 1000 + Int64(d[1]) * 100 + Int64(d[2]) * 10 + Int64(d[3])
+    )
+    var month = Int(d[5]) * 10 + Int(d[6])
+    var day = Int(d[8]) * 10 + Int(d[9])
+    var hour = Int(d[11]) * 10 + Int(d[12])
+    var minute = Int(d[14]) * 10 + Int(d[15])
+    var sec = Int(s0) * 10 + Int(s1)
+
+    if (
+        month < 1
+        or month > 12
+        or day < 1
+        or day > days_in_month(year, month)
+        or hour > 23
+        or minute > 59
+        or sec > 60
+    ):
+        return (0, 0, 0, False)
+
+    # Clamp POSIX leap second 60 -> 59 (matching RFC 3339 / Rust jiff).
+    sec -= Int(sec == 60)
+
+    # Fast path for the most common 20-byte UTC form "YYYY-MM-DDTHH:MM:SSZ".
+    if n == 20 and (
+        ptr[unsafe_offset=19] == 90 or ptr[unsafe_offset=19] == 122
+    ):
+        var total = ymd_to_days(year, month, day) * _SECS_PER_DAY + Int64(
+            hour * 3600 + minute * 60 + sec
+        )
+        return (total, 0, 0, True)
+
+    var pos = 19
+    var nsecs: Int32 = 0
+
+    # Optional fractional seconds ".f" .. ".fffffffff".
+    if pos < n and ptr[unsafe_offset=pos] == 46:  # '.'
+        pos += 1
+        var frac_start = pos
+        var scale: Int32 = 100_000_000
+        while pos < n:
+            var c = ptr[unsafe_offset=pos] - 48
+            if c > 9:
+                break
+            if scale > 0:
+                nsecs += Int32(c) * scale
+                scale //= 10
+            pos += 1
+        if pos == frac_start:
+            return (0, 0, 0, False)
+
+    # Timezone suffix: Z / z / ±HH:MM / ±HHMM (or omitted if not require_tz).
+    var offset_secs: Int32 = 0
+    if pos == n:
+        if require_tz:
+            return (0, 0, 0, False)
+    else:
+        var tz0 = ptr[unsafe_offset=pos]
+        if tz0 == 90 or tz0 == 122:  # 'Z' / 'z'
+            if pos + 1 != n:
+                return (0, 0, 0, False)
+        elif tz0 == 43 or tz0 == 45:  # '+' / '-'
+            var sign: Int32 = 1 if tz0 == 43 else -1
+            var rem = n - pos
+            var oh: Int
+            var om: Int
+            if rem == 6 and ptr[unsafe_offset=pos + 3] == 58:  # ±HH:MM
+                var h0 = ptr[unsafe_offset=pos + 1] - 48
+                var h1 = ptr[unsafe_offset=pos + 2] - 48
+                var m0 = ptr[unsafe_offset=pos + 4] - 48
+                var m1 = ptr[unsafe_offset=pos + 5] - 48
+                if h0 > 9 or h1 > 9 or m0 > 9 or m1 > 9:
+                    return (0, 0, 0, False)
+                oh = Int(h0) * 10 + Int(h1)
+                om = Int(m0) * 10 + Int(m1)
+            elif rem == 5:  # ±HHMM
+                var h0 = ptr[unsafe_offset=pos + 1] - 48
+                var h1 = ptr[unsafe_offset=pos + 2] - 48
+                var m0 = ptr[unsafe_offset=pos + 3] - 48
+                var m1 = ptr[unsafe_offset=pos + 4] - 48
+                if h0 > 9 or h1 > 9 or m0 > 9 or m1 > 9:
+                    return (0, 0, 0, False)
+                oh = Int(h0) * 10 + Int(h1)
+                om = Int(m0) * 10 + Int(m1)
+            else:
+                return (0, 0, 0, False)
+            if oh > 23 or om > 59:
+                return (0, 0, 0, False)
+            offset_secs = sign * Int32(oh * 3600 + om * 60)
+        else:
+            return (0, 0, 0, False)
+
+    var total_secs = (
+        ymd_to_days(year, month, day) * _SECS_PER_DAY
+        + Int64(hour * 3600 + minute * 60 + sec)
+        - Int64(offset_secs)
+    )
+    return (total_secs, nsecs, offset_secs, True)
+
+
+def parse_rfc3339_checked(
+    s: StringSpan, require_tz: Bool
+) raises -> Tuple[Int64, Int32, Int32]:
+    """Parse RFC 3339 / ISO 8601 with descriptive error messages on failure."""
+    var res = parse_rfc3339_fast(s.as_bytes(), require_tz)
+    if res[3]:
+        return (res[0], res[1], res[2])
+
+    var b = s.as_bytes()
+    var n = len(b)
+    if n < 19:
+        raise Error(
+            "tempo: ISO 8601 / RFC 3339 timestamp too short (expected >= 19"
+            " bytes): "
+            + String(s)
+        )
+    if b[4] != 45 or b[7] != 45 or b[13] != 58 or b[16] != 58:
+        raise Error(
+            "tempo: invalid date/time separators (expected"
+            " YYYY-MM-DDTHH:MM:SS): "
+            + String(s)
+        )
+    if b[10] != 84 and b[10] != 116 and b[10] != 32:
+        raise Error(
+            "tempo: expected 'T' or space between date and time: " + String(s)
+        )
+    if require_tz and n == 19:
+        raise Error(
+            "tempo: RFC 3339 timestamp requires 'Z' or UTC offset: " + String(s)
+        )
+    raise Error(
+        "tempo: invalid RFC 3339 / ISO 8601 timestamp (check calendar date,"
+        " fractional digits, or timezone suffix): "
+        + String(s)
+    )
+
+
+# =============================================================================
+# Zero-Allocation ISO 8601 / RFC 3339 Formatter
+# =============================================================================
+
+
+@always_inline
+def _write_frac_precision[
+    origin: MutOrigin
+](ptr: Pointer[UInt8, origin], pos: Int, nsecs: Int32, precision: Int) -> Int:
+    """Write sub-second digits according to `precision` (-1=AutoSi, 0/3/6/9)."""
+    if precision == 0:
+        return pos
+    var v = Int(nsecs)
+    if precision < 0 and v == 0:
+        return pos
+
+    ptr[unsafe_offset=pos] = 46  # '.'
+    var ms = v // 1_000_000
+    var rem1 = v - ms * 1_000_000
+    var us = rem1 // 1_000
+    var ns = rem1 - us * 1_000
+
+    # Write 3 millisecond digits.
+    var m0 = ms // 100
+    ptr[unsafe_offset=pos + 1] = UInt8(48 + m0)
+    write_2digits(ptr, pos + 2, ms - m0 * 100)
+    if precision == 3 or (precision < 0 and rem1 == 0):
+        return pos + 4
+
+    # Write 3 microsecond digits.
+    var u0 = us // 100
+    ptr[unsafe_offset=pos + 4] = UInt8(48 + u0)
+    write_2digits(ptr, pos + 5, us - u0 * 100)
+    if precision == 6 or (precision < 0 and ns == 0):
+        return pos + 7
+
+    # Write 3 nanosecond digits.
+    var n0 = ns // 100
+    ptr[unsafe_offset=pos + 7] = UInt8(48 + n0)
+    write_2digits(ptr, pos + 8, ns - n0 * 100)
+    return pos + 10
+
+
+@always_inline
+def format_iso8601_buf[
+    origin: MutOrigin
+](
+    utc_secs: Int64,
+    nsecs: Int32,
+    offset_secs: Int32,
+    z_for_utc: Bool,
+    precision: Int,
+    ptr: Pointer[UInt8, origin],
+) -> Int:
+    """Format a timestamp into `ptr` (`len >= 40`) with zero heap allocations.
+
+    Returns exact number of ASCII bytes written.
+    """
+    var local_secs = utc_secs + Int64(offset_secs)
+    var days = local_secs // _SECS_PER_DAY
+    var time_secs = local_secs - days * _SECS_PER_DAY
+    if time_secs < 0:
+        days -= 1
+        time_secs += _SECS_PER_DAY
+
+    var ymd = days_to_ymd(days)
+    var year = ymd[0]
+    var month = ymd[1]
+    var day = ymd[2]
+
+    var t = Int(time_secs)
+    var hour = t // 3600
+    var rem = t - hour * 3600
+    var minute = rem // 60
+    var sec = rem - minute * 60
+
+    var pos = 0
+    if year >= 0 and year <= 9999:
+        write_4digits(ptr, 0, Int(year))
+        pos = 4
+    else:
+        if year < 0:
+            ptr[unsafe_offset=0] = 45  # '-'
+            pos = 1
+            year = -year
+        var ys = String(year)
+        var yb = ys.as_bytes()
+        for i in range(len(yb)):
+            ptr[unsafe_offset=pos] = yb[i]
+            pos += 1
+
+    ptr[unsafe_offset=pos] = 45  # '-'
+    write_2digits(ptr, pos + 1, month)
+    ptr[unsafe_offset=pos + 3] = 45  # '-'
+    write_2digits(ptr, pos + 4, day)
+    ptr[unsafe_offset=pos + 6] = 84  # 'T'
+    write_2digits(ptr, pos + 7, hour)
+    ptr[unsafe_offset=pos + 9] = 58  # ':'
+    write_2digits(ptr, pos + 10, minute)
+    ptr[unsafe_offset=pos + 12] = 58  # ':'
+    write_2digits(ptr, pos + 13, sec)
+    pos += 15
+
+    pos = _write_frac_precision(ptr, pos, nsecs, precision)
+
+    if z_for_utc and offset_secs == 0:
+        ptr[unsafe_offset=pos] = 90  # 'Z'
+        return pos + 1
+
+    var off = Int(offset_secs)
+    if off < 0:
+        ptr[unsafe_offset=pos] = 45  # '-'
+        off = -off
+    else:
+        ptr[unsafe_offset=pos] = 43  # '+'
+    var oh = off // 3600
+    var orem = off - oh * 3600
+    var om = orem // 60
+    var os = orem - om * 60
+    write_2digits(ptr, pos + 1, oh)
+    ptr[unsafe_offset=pos + 3] = 58  # ':'
+    write_2digits(ptr, pos + 4, om)
+    if os != 0:
+        ptr[unsafe_offset=pos + 6] = 58  # ':'
+        write_2digits(ptr, pos + 7, os)
+        return pos + 9
+    return pos + 6
+
+
+# =============================================================================
+# RFC 9110 HTTP-date & RFC 2822 Codec
+# =============================================================================
+
+
+@always_inline
+def format_http_date_buf[
+    origin: MutOrigin
+](utc_secs: Int64, ptr: Pointer[UInt8, origin]) -> Int:
+    """Write fixed 29-byte IMF-fixdate `"Sun, 06 Nov 1994 08:49:37 GMT"` to `ptr`.
+    """
+    var days = utc_secs // _SECS_PER_DAY
+    var time_secs = utc_secs - days * _SECS_PER_DAY
+    if time_secs < 0:
+        days -= 1
+        time_secs += _SECS_PER_DAY
+
+    var ymd = days_to_ymd(days)
+    var wd = weekday_from_days(days)
+    var wname = weekday_short_name(wd).as_bytes()
+    var mname = month_short_name(ymd[1]).as_bytes()
+
+    var t = Int(time_secs)
+    var h = t // 3600
+    var rem = t - h * 3600
+    var mi = rem // 60
+    var s = rem - mi * 60
+
+    ptr[unsafe_offset=0] = wname[0]
+    ptr[unsafe_offset=1] = wname[1]
+    ptr[unsafe_offset=2] = wname[2]
+    ptr[unsafe_offset=3] = 44  # ','
+    ptr[unsafe_offset=4] = 32  # ' '
+    write_2digits(ptr, 5, ymd[2])
+    ptr[unsafe_offset=7] = 32  # ' '
+    ptr[unsafe_offset=8] = mname[0]
+    ptr[unsafe_offset=9] = mname[1]
+    ptr[unsafe_offset=10] = mname[2]
+    ptr[unsafe_offset=11] = 32  # ' '
+    write_4digits(ptr, 12, Int(ymd[0]))
+    ptr[unsafe_offset=16] = 32  # ' '
+    write_2digits(ptr, 17, h)
+    ptr[unsafe_offset=19] = 58  # ':'
+    write_2digits(ptr, 20, mi)
+    ptr[unsafe_offset=22] = 58  # ':'
+    write_2digits(ptr, 23, s)
+    ptr[unsafe_offset=25] = 32  # ' '
+    ptr[unsafe_offset=26] = 71  # 'G'
+    ptr[unsafe_offset=27] = 77  # 'M'
+    ptr[unsafe_offset=28] = 84  # 'T'
+    return 29
+
+
+@always_inline
+def _read_int(
+    b: Span[UInt8, _], mut pos: Int, max_digits: Int
+) -> Tuple[Int, Int]:
+    """Read up to `max_digits` ASCII decimal digits; return `(value, count)`."""
+    var val = 0
+    var cnt = 0
+    var n = len(b)
+    while pos < n and cnt < max_digits:
+        var d = Int(b[pos]) - 48
+        if d < 0 or d > 9:
+            break
+        val = val * 10 + d
+        pos += 1
+        cnt += 1
+    return (val, cnt)
+
+
+@always_inline
+def _skip_spaces(b: Span[UInt8, _], mut pos: Int):
+    var n = len(b)
+    while pos < n and (b[pos] == 32 or b[pos] == 9):
+        pos += 1
+
+
+def _parse_rfc2822_tz(b: Span[UInt8, _], pos: Int) raises -> Int32:
+    """Parse RFC 2822 / HTTP timezone token (`GMT`, `UTC`, `±HHMM`, US abbrevs).
+    """
+    var n = len(b)
+    if pos >= n:
+        raise Error("tempo: missing timezone in RFC 2822 / HTTP-date")
+    var c0 = b[pos]
+    if c0 == 43 or c0 == 45:  # '+' / '-'
+        if pos + 5 > n:
+            raise Error("tempo: truncated numeric offset in RFC 2822 date")
+        var sign: Int32 = 1 if c0 == 43 else -1
+        var h0 = Int(b[pos + 1]) - 48
+        var h1 = Int(b[pos + 2]) - 48
+        var m0 = Int(b[pos + 3]) - 48
+        var m1 = Int(b[pos + 4]) - 48
+        if (
+            h0 < 0
+            or h0 > 9
+            or h1 < 0
+            or h1 > 9
+            or m0 < 0
+            or m0 > 9
+            or m1 < 0
+            or m1 > 9
+        ):
+            raise Error("tempo: invalid numeric offset in RFC 2822 date")
+        var hh = h0 * 10 + h1
+        var mm = m0 * 10 + m1
+        if hh > 23 or mm > 59:
+            raise Error("tempo: numeric offset out of range in RFC 2822 date")
+        var end = pos + 5
+        _skip_spaces(b, end)
+        if end != n:
+            raise Error("tempo: trailing characters after RFC 2822 timezone")
+        return sign * Int32(hh * 3600 + mm * 60)
+
+    var rem = n - pos
+    if (
+        rem == 2
+        and _ascii_lower(b[pos]) == 117
+        and _ascii_lower(b[pos + 1]) == 116
+    ):
+        return 0  # UT
+    if rem == 3:
+        if _match_ci3(b, pos, 103, 109, 116):  # gmt
+            return 0
+        if _match_ci3(b, pos, 117, 116, 99):  # utc
+            return 0
+        if _match_ci3(b, pos, 101, 115, 116):  # est
+            return -5 * 3600
+        if _match_ci3(b, pos, 101, 100, 116):  # edt
+            return -4 * 3600
+        if _match_ci3(b, pos, 99, 115, 116):  # cst
+            return -6 * 3600
+        if _match_ci3(b, pos, 99, 100, 116):  # cdt
+            return -5 * 3600
+        if _match_ci3(b, pos, 109, 115, 116):  # mst
+            return -7 * 3600
+        if _match_ci3(b, pos, 109, 100, 116):  # mdt
+            return -6 * 3600
+        if _match_ci3(b, pos, 112, 115, 116):  # pst
+            return -8 * 3600
+        if _match_ci3(b, pos, 112, 100, 116):  # pdt
+            return -7 * 3600
+    raise Error("tempo: unsupported timezone token in RFC 2822 / HTTP-date")
+
+
+def parse_http_or_rfc2822(s: StringSpan) raises -> Tuple[Int64, Int32]:
+    """Parse RFC 9110 HTTP-date (IMF-fixdate, RFC 850, asctime) or RFC 2822.
+
+    Returns `(utc_secs, offset_secs)`.
+    """
+    var b = s.as_bytes()
+    var n = len(b)
+    var pos = 0
+    _skip_spaces(b, pos)
+    if pos >= n:
+        raise Error("tempo: empty HTTP-date / RFC 2822 string")
+
+    # Fast path for canonical 29-byte IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT".
+    if (
+        n == 29
+        and b[3] == 44
+        and b[4] == 32
+        and b[7] == 32
+        and b[11] == 32
+        and b[16] == 32
+        and b[19] == 58
+        and b[22] == 58
+        and b[25] == 32
+        and b[26] == 71
+        and b[27] == 77
+        and b[28] == 84
+    ):
+        var p_day = 5
+        var d_res = _read_int(b, p_day, 2)
+        var mon = _parse_month_abbrev(b, 8)
+        var p_yr = 12
+        var y_res = _read_int(b, p_yr, 4)
+        var p_h = 17
+        var h_res = _read_int(b, p_h, 2)
+        var p_m = 20
+        var m_res = _read_int(b, p_m, 2)
+        var p_s = 23
+        var s_res = _read_int(b, p_s, 2)
+        if (
+            d_res[1] == 2
+            and mon >= 1
+            and y_res[1] == 4
+            and h_res[1] == 2
+            and m_res[1] == 2
+            and s_res[1] == 2
+        ):
+            var y = Int64(y_res[0])
+            var d = d_res[0]
+            var h = h_res[0]
+            var mi = m_res[0]
+            var sec = s_res[0]
+            if (
+                d >= 1
+                and d <= days_in_month(y, mon)
+                and h <= 23
+                and mi <= 59
+                and sec <= 60
+            ):
+                var total = ymd_to_days(y, mon, d) * _SECS_PER_DAY + Int64(
+                    h * 3600 + mi * 60 + sec
+                )
+                return (total, 0)
+
+    var comma_pos = -1
+    for i in range(pos, n):
+        if b[i] == 44:  # ','
+            comma_pos = i
+            break
+
+    # ANSI C asctime format: "Sun Nov  6 08:49:37 1994".
+    if comma_pos < 0 and (
+        (b[pos] >= 65 and b[pos] <= 90) or (b[pos] >= 97 and b[pos] <= 122)
+    ):
+        pos += 3
+        _skip_spaces(b, pos)
+        var mon = _parse_month_abbrev(b, pos)
+        if mon < 1:
+            raise Error("tempo: invalid month in asctime date: " + String(s))
+        pos += 3
+        _skip_spaces(b, pos)
+        var d_res = _read_int(b, pos, 2)
+        if d_res[1] == 0:
+            raise Error("tempo: invalid day in asctime date: " + String(s))
+        _skip_spaces(b, pos)
+        var h_res = _read_int(b, pos, 2)
+        if h_res[1] != 2 or pos >= n or b[pos] != 58:
+            raise Error("tempo: invalid hour in asctime date: " + String(s))
+        pos += 1
+        var m_res = _read_int(b, pos, 2)
+        if m_res[1] != 2 or pos >= n or b[pos] != 58:
+            raise Error("tempo: invalid minute in asctime date: " + String(s))
+        pos += 1
+        var s_res = _read_int(b, pos, 2)
+        if s_res[1] != 2:
+            raise Error("tempo: invalid second in asctime date: " + String(s))
+        _skip_spaces(b, pos)
+        var y_res = _read_int(b, pos, 4)
+        if y_res[1] != 4:
+            raise Error("tempo: invalid year in asctime date: " + String(s))
+        _skip_spaces(b, pos)
+        if pos != n:
+            raise Error("tempo: trailing bytes in asctime date: " + String(s))
+        var y = Int64(y_res[0])
+        var d = d_res[0]
+        if (
+            d < 1
+            or d > days_in_month(y, mon)
+            or h_res[0] > 23
+            or m_res[0] > 59
+            or s_res[0] > 60
+        ):
+            raise Error("tempo: out-of-range asctime date: " + String(s))
+        return (
+            ymd_to_days(y, mon, d) * _SECS_PER_DAY
+            + Int64(h_res[0] * 3600 + m_res[0] * 60 + s_res[0]),
+            0,
+        )
+
+    if comma_pos >= 0:
+        pos = comma_pos + 1
+        _skip_spaces(b, pos)
+
+    var d_res = _read_int(b, pos, 2)
+    if d_res[1] == 0:
+        raise Error("tempo: expected day in RFC 2822 / HTTP-date: " + String(s))
+    var day = d_res[0]
+
+    var is_rfc850 = pos < n and b[pos] == 45  # '-'
+    if is_rfc850:
+        pos += 1
+    else:
+        _skip_spaces(b, pos)
+
+    var mon = _parse_month_abbrev(b, pos)
+    if mon < 1:
+        raise Error(
+            "tempo: invalid month in RFC 2822 / HTTP-date: " + String(s)
+        )
+    pos += 3
+
+    if is_rfc850:
+        if pos >= n or b[pos] != 45:
+            raise Error("tempo: expected '-' in RFC 850 date: " + String(s))
+        pos += 1
+    else:
+        _skip_spaces(b, pos)
+
+    var y_res = _read_int(b, pos, 4)
+    if y_res[1] != 2 and y_res[1] != 4:
+        raise Error("tempo: invalid year in RFC 2822 / HTTP-date: " + String(s))
+    var year = Int64(y_res[0])
+    if y_res[1] == 2:
+        year = (2000 + year) if year < 50 else (1900 + year)
+
+    _skip_spaces(b, pos)
+    var h_res = _read_int(b, pos, 2)
+    if h_res[1] != 2 or pos >= n or b[pos] != 58:
+        raise Error("tempo: invalid hour in RFC 2822 / HTTP-date: " + String(s))
+    pos += 1
+    var m_res = _read_int(b, pos, 2)
+    if m_res[1] != 2 or pos >= n or b[pos] != 58:
+        raise Error(
+            "tempo: invalid minute in RFC 2822 / HTTP-date: " + String(s)
+        )
+    pos += 1
+    var s_res = _read_int(b, pos, 2)
+    if s_res[1] != 2:
+        raise Error(
+            "tempo: invalid second in RFC 2822 / HTTP-date: " + String(s)
+        )
+    _skip_spaces(b, pos)
+
+    var off = _parse_rfc2822_tz(b, pos)
+
+    if (
+        day < 1
+        or day > days_in_month(year, mon)
+        or h_res[0] > 23
+        or m_res[0] > 59
+        or s_res[0] > 60
+    ):
+        raise Error("tempo: out-of-range RFC 2822 / HTTP-date: " + String(s))
+
+    var total = (
+        ymd_to_days(year, mon, day) * _SECS_PER_DAY
+        + Int64(h_res[0] * 3600 + m_res[0] * 60 + s_res[0])
+        - Int64(off)
+    )
+    return (total, off)
+
+
+# =============================================================================
+# strftime / strptime Engine
+# =============================================================================
+
+
+def _append_2digits(mut out: String, val: Int):
+    var buf = Array[UInt8, 2](uninitialized=True)
+    write_2digits(buf.unsafe_ptr(), 0, val)
+    out.write(StringSpan(unsafe_from_utf8=Span(buf)))
+
+
+def _append_4digits(mut out: String, val: Int):
+    if val >= 0 and val <= 9999:
+        var buf = Array[UInt8, 4](uninitialized=True)
+        write_4digits(buf.unsafe_ptr(), 0, val)
+        out.write(StringSpan(unsafe_from_utf8=Span(buf)))
+    else:
+        out.write(val)
+
+
+def _append_ndigits(mut out: String, val: Int, width: Int):
+    var buf = Array[UInt8, 12](uninitialized=True)
+    var v = val
+    var i = width - 1
+    while i >= 0:
+        var q = v // 10
+        buf[i] = UInt8(48 + (v - q * 10))
+        v = q
+        i -= 1
+    out.write(
+        StringSpan(
+            unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=width)
+        )
+    )
+
+
+def strftime_format(
+    dt: DateTime,
+    offset_secs: Int32,
+    tz_abbrev: StringSpan,
+    fmt: StringSpan,
+) -> String:
+    """Format a civil `DateTime` (with optional offset and zone abbrev) via `strftime` tokens.
+
+    Supported directives: `%Y`, `%y`, `%m`, `%d`, `%e`, `%H`, `%I`, `%p`, `%M`,
+    `%S`, `%f`, `%3f`, `%6f`, `%9f`, `%a`, `%A`, `%b`, `%B`, `%j`, `%u`, `%w`,
+    `%V`, `%G`, `%z`, `%:z`, `%Z`, `%F`, `%T`, `%R`, `%s`, `%%`.
+    """
+    var fb = fmt.as_bytes()
+    var n = len(fb)
+    var out = String(capacity_bytes=n + 32)
+    var i = 0
+    while i < n:
+        if fb[i] != 37 or i + 1 >= n:  # '%'
+            out.write(
+                StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=fb.unsafe_ptr().unsafe_offset(i), length=1
+                    )
+                )
+            )
+            i += 1
+            continue
+
+        var spec = fb[i + 1]
+        i += 2
+
+        if spec == 58 and i < n and fb[i] == 122:  # '%:z'
+            i += 1
+            var off = Offset._unchecked(offset_secs)
+            out.write(off.format_iso8601(z_for_utc=False))
+            continue
+        if (
+            (spec == 51 or spec == 54 or spec == 57) and i < n and fb[i] == 102
+        ):  # '%3f' / '%6f' / '%9f'
+            i += 1
+            if spec == 51:
+                _append_ndigits(out, dt.time.millisecond(), 3)
+            elif spec == 54:
+                _append_ndigits(out, dt.time.microsecond(), 6)
+            else:
+                _append_ndigits(out, dt.time.nanosecond(), 9)
+            continue
+
+        if spec == 37:  # '%%'
+            out.write("%")
+        elif spec == 89:  # '%Y'
+            _append_4digits(out, dt.year())
+        elif spec == 121:  # '%y'
+            var yy = dt.year() % 100
+            if yy < 0:
+                yy += 100
+            _append_2digits(out, yy)
+        elif spec == 109:  # '%m'
+            _append_2digits(out, dt.month())
+        elif spec == 100:  # '%d'
+            _append_2digits(out, dt.day())
+        elif spec == 101:  # '%e'
+            var d = dt.day()
+            if d < 10:
+                out.write(" ", d)
+            else:
+                _append_2digits(out, d)
+        elif spec == 72:  # '%H'
+            _append_2digits(out, dt.hour())
+        elif spec == 73:  # '%I'
+            var h12 = dt.hour() % 12
+            if h12 == 0:
+                h12 = 12
+            _append_2digits(out, h12)
+        elif spec == 112:  # '%p'
+            out.write("AM" if dt.hour() < 12 else "PM")
+        elif spec == 77:  # '%M'
+            _append_2digits(out, dt.minute())
+        elif spec == 83:  # '%S'
+            _append_2digits(out, dt.second())
+        elif spec == 102:  # '%f'
+            _append_ndigits(out, dt.time.microsecond(), 6)
+        elif spec == 97:  # '%a'
+            out.write(dt.weekday().short_name())
+        elif spec == 65:  # '%A'
+            out.write(dt.weekday().full_name())
+        elif spec == 98:  # '%b'
+            out.write(month_short_name(dt.month()))
+        elif spec == 66:  # '%B'
+            out.write(month_full_name(dt.month()))
+        elif spec == 106:  # '%j'
+            _append_ndigits(out, dt.date.day_of_year(), 3)
+        elif spec == 117:  # '%u'
+            out.write(dt.weekday().number_from_monday())
+        elif spec == 119:  # '%w'
+            out.write(dt.weekday().number_from_sunday())
+        elif spec == 86:  # '%V'
+            var iw = dt.date.iso_week()
+            _append_2digits(out, iw[1])
+        elif spec == 71:  # '%G'
+            var iw = dt.date.iso_week()
+            _append_4digits(out, iw[0])
+        elif spec == 122:  # '%z' (+HHMM)
+            var mag = Int(offset_secs)
+            if mag < 0:
+                out.write("-")
+                mag = -mag
+            else:
+                out.write("+")
+            _append_2digits(out, mag // 3600)
+            _append_2digits(out, (mag % 3600) // 60)
+        elif spec == 90:  # '%Z'
+            out.write(tz_abbrev)
+        elif spec == 70:  # '%F' (%Y-%m-%d)
+            out.write(dt.date.format_iso8601())
+        elif spec == 84:  # '%T' (%H:%M:%S)
+            _append_2digits(out, dt.hour())
+            out.write(":")
+            _append_2digits(out, dt.minute())
+            out.write(":")
+            _append_2digits(out, dt.second())
+        elif spec == 82:  # '%R' (%H:%M)
+            _append_2digits(out, dt.hour())
+            out.write(":")
+            _append_2digits(out, dt.minute())
+        elif spec == 115:  # '%s'
+            var sn = dt.to_epoch_secs_nsecs()
+            out.write(sn[0] - Int64(offset_secs))
+        else:
+            out.write("%")
+            out.write(
+                StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=fb.unsafe_ptr().unsafe_offset(i - 1),
+                        length=1,
+                    )
+                )
+            )
+    return out
+
+
+def _match_full_name_ci(
+    b: Span[UInt8, _], mut pos: Int, target: StaticString
+) -> Bool:
+    var tb = target.as_bytes()
+    var tn = len(tb)
+    if pos + tn > len(b):
+        return False
+    for k in range(tn):
+        if _ascii_lower(b[pos + k]) != _ascii_lower(tb[k]):
+            return False
+    pos += tn
+    return True
+
+
+def strptime_parse(
+    s: StringSpan, fmt: StringSpan
+) raises -> Tuple[DateTime, Optional[Offset]]:
+    """Parse a date/time string according to a `strptime`-style format string.
+    """
+    var sb = s.as_bytes()
+    var fb = fmt.as_bytes()
+    var sn = len(sb)
+    var fn_len = len(fb)
+
+    var si = 0
+    var fi = 0
+
+    var year = 1970
+    var month = 1
+    var day = 1
+    var hour = 0
+    var minute = 0
+    var second = 0
+    var nsecs = 0
+    var hour12 = -1
+    var is_pm = -1
+    var parsed_offset = Optional[Offset](None)
+
+    while fi < fn_len:
+        if fb[fi] != 37:
+            if si >= sn or sb[si] != fb[fi]:
+                raise Error(
+                    "tempo: strptime mismatch at input byte "
+                    + String(si)
+                    + " for format "
+                    + String(fmt)
+                )
+            si += 1
+            fi += 1
+            continue
+
+        if fi + 1 >= fn_len:
+            raise Error(
+                "tempo: trailing '%' in strptime format: " + String(fmt)
+            )
+        var spec = fb[fi + 1]
+        fi += 2
+
+        if spec == 58 and fi < fn_len and fb[fi] == 122:  # '%:z'
+            fi += 1
+            if si < sn and (sb[si] == 90 or sb[si] == 122):
+                parsed_offset = Offset.utc()
+                si += 1
+            else:
+                if si + 6 > sn:
+                    raise Error("tempo: truncated '%:z' offset in strptime")
+                var off_span = StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=sb.unsafe_ptr().unsafe_offset(si), length=6
+                    )
+                )
+                parsed_offset = Offset.parse(off_span)
+                si += 6
+            continue
+
+        if spec == 37:  # '%%'
+            if si >= sn or sb[si] != 37:
+                raise Error("tempo: expected '%' in strptime")
+            si += 1
+        elif spec == 89:  # '%Y'
+            var r = _read_int(sb, si, 4)
+            if r[1] != 4:
+                raise Error("tempo: expected 4-digit year for '%Y'")
+            year = r[0]
+        elif (
+            spec == 121
+        ):  # '%y' (POSIX: 00-68 -> 2000-2068, 69-99 -> 1969-1999)
+            var r = _read_int(sb, si, 2)
+            if r[1] != 2:
+                raise Error("tempo: expected 2-digit year for '%y'")
+            year = (2000 + r[0]) if r[0] < 69 else (1900 + r[0])
+        elif spec == 109:  # '%m'
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0:
+                raise Error("tempo: expected month for '%m'")
+            month = r[0]
+        elif spec == 100 or spec == 101:  # '%d' / '%e'
+            if spec == 101 and si < sn and sb[si] == 32:
+                si += 1
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0:
+                raise Error("tempo: expected day for '%d'")
+            day = r[0]
+        elif spec == 72:  # '%H'
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0:
+                raise Error("tempo: expected hour for '%H'")
+            hour = r[0]
+        elif spec == 73:  # '%I'
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0 or r[0] < 1 or r[0] > 12:
+                raise Error("tempo: expected 12-hour clock [1..12] for '%I'")
+            hour12 = r[0]
+        elif spec == 112:  # '%p'
+            if si + 2 > sn:
+                raise Error("tempo: expected AM/PM for '%p'")
+            var p0 = _ascii_lower(sb[si])
+            var p1 = _ascii_lower(sb[si + 1])
+            if p0 == 97 and p1 == 109:
+                is_pm = 0
+            elif p0 == 112 and p1 == 109:
+                is_pm = 1
+            else:
+                raise Error("tempo: expected AM or PM for '%p'")
+            si += 2
+        elif spec == 77:  # '%M'
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0:
+                raise Error("tempo: expected minute for '%M'")
+            minute = r[0]
+        elif spec == 83:  # '%S'
+            var r = _read_int(sb, si, 2)
+            if r[1] == 0:
+                raise Error("tempo: expected second for '%S'")
+            second = r[0]
+        elif spec == 102:  # '%f'
+            var scale = 100_000_000
+            var cnt = 0
+            nsecs = 0
+            while si < sn and cnt < 9:
+                var d = Int(sb[si]) - 48
+                if d < 0 or d > 9:
+                    break
+                nsecs += d * scale
+                scale //= 10
+                si += 1
+                cnt += 1
+            if cnt == 0:
+                raise Error("tempo: expected fractional digits for '%f'")
+        elif spec == 98:  # '%b'
+            var m = _parse_month_abbrev(sb, si)
+            if m < 1:
+                raise Error("tempo: invalid abbreviated month for '%b'")
+            month = m
+            si += 3
+        elif spec == 66:  # '%B'
+            var matched = -1
+            for idx in range(1, 13):
+                if _match_full_name_ci(sb, si, month_full_name(idx)):
+                    matched = idx
+                    break
+            if matched < 1:
+                raise Error("tempo: invalid full month name for '%B'")
+            month = matched
+        elif spec == 97:  # '%a'
+            var matched = False
+            for idx in range(1, 8):
+                if _match_full_name_ci(sb, si, weekday_short_name(idx)):
+                    matched = True
+                    break
+            if not matched:
+                raise Error("tempo: invalid abbreviated weekday for '%a'")
+        elif spec == 65:  # '%A'
+            var matched = False
+            for idx in range(1, 8):
+                if _match_full_name_ci(sb, si, weekday_full_name(idx)):
+                    matched = True
+                    break
+            if not matched:
+                raise Error("tempo: invalid full weekday name for '%A'")
+        elif spec == 122:  # '%z'
+            if si < sn and (sb[si] == 90 or sb[si] == 122):
+                parsed_offset = Offset.utc()
+                si += 1
+            elif si + 6 <= sn and sb[si + 3] == 58:
+                parsed_offset = Offset.parse(
+                    StringSpan(
+                        unsafe_from_utf8=Span(
+                            unsafe_ptr=sb.unsafe_ptr().unsafe_offset(si),
+                            length=6,
+                        )
+                    )
+                )
+                si += 6
+            elif si + 5 <= sn:
+                parsed_offset = Offset.parse(
+                    StringSpan(
+                        unsafe_from_utf8=Span(
+                            unsafe_ptr=sb.unsafe_ptr().unsafe_offset(si),
+                            length=5,
+                        )
+                    )
+                )
+                si += 5
+            else:
+                raise Error("tempo: invalid timezone offset for '%z'")
+        elif spec == 70:  # '%F'
+            if si + 10 > sn:
+                raise Error("tempo: truncated '%F' date in strptime")
+            var d = Date.parse_iso8601(
+                StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=sb.unsafe_ptr().unsafe_offset(si), length=10
+                    )
+                )
+            )
+            year = d.year()
+            month = d.month()
+            day = d.day()
+            si += 10
+        elif spec == 84:  # '%T'
+            if si + 8 > sn:
+                raise Error("tempo: truncated '%T' time in strptime")
+            var t = Time.parse_iso8601(
+                StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=sb.unsafe_ptr().unsafe_offset(si), length=8
+                    )
+                )
+            )
+            hour = t.hour()
+            minute = t.minute()
+            second = t.second()
+            si += 8
+        elif spec == 82:  # '%R'
+            var rh = _read_int(sb, si, 2)
+            if rh[1] != 2 or si >= sn or sb[si] != 58:
+                raise Error("tempo: invalid '%R' time in strptime")
+            si += 1
+            var rm = _read_int(sb, si, 2)
+            if rm[1] != 2:
+                raise Error("tempo: invalid '%R' minute in strptime")
+            hour = rh[0]
+            minute = rm[0]
+        else:
+            raise Error(
+                "tempo: unsupported strptime directive in format: "
+                + String(fmt)
+            )
+
+    if si != sn:
+        raise Error(
+            "tempo: trailing unparsed characters at byte "
+            + String(si)
+            + " in: "
+            + String(s)
+        )
+
+    if hour12 >= 0:
+        if is_pm == 1:
+            hour = 12 if hour12 == 12 else hour12 + 12
+        else:
+            hour = 0 if hour12 == 12 else hour12
+
+    return (
+        DateTime.new(year, month, day, hour, minute, second, nsecs),
+        parsed_offset,
+    )

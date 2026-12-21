@@ -1,37 +1,50 @@
-"""Minimal UTC timestamp and duration types for Mojo.
+"""Fast, zero-dependency date, time, duration, and IANA timezone library for Mojo.
 
-`tempo` provides two composable types:
+`tempo` delivers nanosecond-precision timekeeping, monotonic clocks, civil
+calendar arithmetic, pure-Mojo RFC 8536 TZif & POSIX TZ timezones, and
+SIMD-accelerated RFC 3339 / ISO 8601 / HTTP-date codecs across POSIX platforms
+with zero external runtime dependencies.
 
-- `Timestamp`: a UTC wall-clock instant with microsecond resolution.
-  Backed by a single `gettimeofday(2)` FFI call; all calendar arithmetic
-  is pure Mojo integer math.
-- `Duration`: a signed span of time stored as whole seconds.  Supports
-  all standard arithmetic operators and a compact human-readable format
-  (`"1d2h30m0s"`).
+## Core Types
 
-## Core API
+- `Timestamp`: 16-byte UTC wall-clock instant (`clock_gettime(CLOCK_REALTIME)`)
+  with nanosecond resolution, 16-byte SIMD RFC 3339 parsing, and zero-alloc
+  ISO 8601 & RFC 9110 HTTP-date formatting.
+- `Duration`: 16-byte signed nanosecond span with branchless arithmetic,
+  compact human parsing (`"1d2h30m45.5s"`), and ISO 8601 duration support.
+- `Instant`: 16-byte monotonic clock (`clock_gettime(CLOCK_MONOTONIC)`) for
+  latency measurement, stopwatches, deadlines, and `sleep()`.
+- `Date`, `Time`, `DateTime`, `Weekday`: compact civil calendar types backed by
+  branchless Neri-Schneider Euclidean Affine Function (EAF) Gregorian math.
+- `Offset`, `TimeZone`, `ZonedDateTime`, `Disambiguation`: fixed offsets,
+  pure-Mojo RFC 8536 TZif + POSIX TZ rule resolution, DST gap/fold handling,
+  and RFC 9557 IXDTF round-trips.
+
+## Quick Start
 
 ```mojo
-from tempo import Timestamp, Duration
+from tempo import Duration, Instant, Timestamp, TimeZone, ZonedDateTime
 
-var t = Timestamp.now()
-print(t.format_iso8601())           # "2026-04-06T14:30:00Z"
-print(t.unix_secs())                # seconds since epoch
-print(t.unix_ms())                  # milliseconds since epoch
+var now = Timestamp.now()
+print(now.format_iso8601())
 
-var d = Duration.from_hours(2) + Duration.from_minutes(30)
-print(d)                            # "2h30m0s"
-print(d.secs())                     # 9000
+var ny = TimeZone.load("America/New_York")
+var zdt = ZonedDateTime.from_timestamp(now, ny)
+print(zdt)                      # e.g. "2026-07-04T12:00:00-04:00[America/New_York]"
 
-var later = t.add(d)
-print(later.since(t).hours())       # 2
-
-var parsed = Timestamp.parse_iso8601("2026-01-01T00:00:00Z")
-print(parsed.unix_secs())           # 1767225600
+var sw = Instant.now()
+var later = now + Duration.from_hours(2) + Duration.from_millis(500)
+print((later - now).millis())   # 7200500
+print("elapsed:", sw.elapsed())
 ```
 
-For API reference see <https://ehsanmok.github.io/tempo>.
+Full guides and API reference: <https://ehsanmok.github.io/tempo/>.
 """
 
-from tempo.timestamp import Timestamp
+from tempo.civil import Date, DateTime, Time, Weekday
 from tempo.duration import Duration
+from tempo.instant import Instant, sleep
+from tempo.offset import Offset
+from tempo.timestamp import Timestamp
+from tempo.timezone import Disambiguation, TimeZone, ZonedDateTime
+from tempo.tzif import PosixTzRule, TzifData, TzOffsetInfo

@@ -1,655 +1,636 @@
-"""UTC timestamp with microsecond resolution and ISO 8601 support.
+"""UTC wall-clock timestamp with nanosecond resolution and SIMD codecs.
 
-`Timestamp` stores a POSIX time as a pair of (seconds, microseconds) and
-exposes the full Unix epoch integer interface alongside ISO 8601
-formatting and parsing. All operations are UTC.
-
-The current time is obtained via a single `gettimeofday(2)` libc call.
-All calendar arithmetic uses the Gregorian civil-calendar algorithm by
-Howard Hinnant (public domain, see <https://howardhinnant.github.io/date_algorithms.html>).
-No additional FFI is required beyond the one `gettimeofday` call.
+`Timestamp` stores a normalized `(secs: Int64, nsecs: Int32)` UTC instant since
+the Unix epoch (`1970-01-01T00:00:00Z`) where `0 <= nsecs < 1_000_000_000`.
+Backed by POSIX `clock_gettime(CLOCK_REALTIME)` with zero external runtime
+dependencies, 16-byte SIMD RFC 3339 / ISO 8601 parsing, stack-buffer 2-digit
+LUT formatting, and RFC 9110 HTTP-date / RFC 2822 support.
 
 Example:
 
-    from tempo import Timestamp, Duration
+```mojo
+from tempo import Timestamp, Duration
 
-    var t = Timestamp.now()
-    print(t.format_iso8601())  # "2026-04-06T14:30:00Z"
+var now = Timestamp.now()
+print(now.format_iso8601())
 
-    var later = t.add(Duration.from_hours(2))
-    var elapsed = later.since(t)
-    print(elapsed.hours())     # 2
+var later = now + Duration.from_hours(2)
+print((later - now).hours())   # 2
+
+var parsed = Timestamp.parse_rfc3339("2026-04-06T14:30:00+02:00")
+print(parsed)                  # "2026-04-06T12:30:00Z"
+```
 """
 
-from std.ffi import external_call
+from std.collections import Array, Optional
+from std.hash import Hasher
+from tempo._codec import (
+    format_http_date_buf,
+    format_iso8601_buf,
+    parse_http_or_rfc2822,
+    parse_rfc3339_checked,
+    parse_rfc3339_fast,
+    strftime_format,
+    strptime_parse,
+)
+from tempo._platform import realtime_now, realtime_now_coarse, string_from_bytes
+from tempo.civil import Date, DateTime, Time
 from tempo.duration import Duration
+from tempo.offset import Offset
+
+comptime _NANOS_PER_SEC: Int32 = 1_000_000_000
+comptime _NANOS_PER_SEC_I64: Int64 = 1_000_000_000
+comptime _SECS_PER_DAY: Int64 = 86400
+# Year 0000-01-01T00:00:00Z and 9999-12-31T23:59:59Z Unix seconds for 4-digit SSO fast path.
+comptime _MIN_4DIGIT_YEAR_SECS: Int64 = -62_167_219_200
+comptime _MAX_4DIGIT_YEAR_SECS: Int64 = 253_402_300_799
 
 
-# ---------------------------------------------------------------------------
-# FFI helpers
-# ---------------------------------------------------------------------------
+def _comptime_parse_timestamp[s: StringLiteral]() -> Timestamp:
+    var res = parse_rfc3339_fast(StringSpan(s).as_bytes(), require_tz=False)
+    debug_assert(res[3], "tempo: invalid compile-time Timestamp literal")
+    return Timestamp._from_normalized(res[0], res[1])
 
 
-struct _Timeval:
-    """POSIX `timeval` structure for `gettimeofday(2)`."""
+struct Timestamp(
+    Comparable,
+    Copyable,
+    Defaultable,
+    Equatable,
+    Hashable,
+    ImplicitlyCopyable,
+    Movable,
+    Writable,
+):
+    """A UTC instant with nanosecond resolution stored in 16 bytes.
 
-    var tv_sec: Int64
-    """Seconds since the Unix epoch (1970-01-01T00:00:00Z)."""
-
-    var tv_usec: Int64
-    """Microseconds component [0, 999999]."""
-
-    def __init__(out self):
-        self.tv_sec = 0
-        self.tv_usec = 0
-
-
-@always_inline
-def _get_time() -> Tuple[Int64, Int32]:
-    """Call `gettimeofday` and return (seconds, microseconds).
-
-    Returns:
-        A tuple `(tv_sec, tv_usec)` representing the current UTC time.
-    """
-    var tv = _Timeval()
-    _ = external_call["gettimeofday", Int32](Pointer(to=tv), Int64(0))
-    return (tv.tv_sec, Int32(tv.tv_usec))
-
-
-# ---------------------------------------------------------------------------
-# Gregorian calendar helpers (Howard Hinnant, public domain)
-# ---------------------------------------------------------------------------
-
-
-@always_inline
-def _days_to_ymd(days: Int64) -> Tuple[Int64, Int64, Int64]:
-    """Convert days since the Unix epoch to a Gregorian (year, month, day).
-
-    Uses Howard Hinnant's civil-calendar algorithm.
-
-    Args:
-        days: Signed days since 1970-01-01.
-
-    Returns:
-        A tuple `(year, month, day)` where `month` is in [1, 12] and
-        `day` is in [1, 31].
-    """
-    var z = days + 719468
-    var era: Int64
-    if z >= 0:
-        era = z // 146097
-    else:
-        era = (z - 146096) // 146097
-    var doe = z - era * 146097
-    var yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
-    var y = yoe + era * 400
-    var doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
-    var mp = (5 * doy + 2) // 153
-    var d = doy - (153 * mp + 2) // 5 + 1
-    var m: Int64
-    if mp < 10:
-        m = mp + 3
-    else:
-        m = mp - 9
-    if m <= 2:
-        y += 1
-    return (y, m, d)
-
-
-@always_inline
-def _ymd_to_days(year: Int64, month: Int64, day: Int64) -> Int64:
-    """Convert a Gregorian (year, month, day) to days since the Unix epoch.
-
-    Uses Howard Hinnant's civil-calendar algorithm.
-
-    Args:
-        year: Proleptic Gregorian year (e.g. 2026).
-        month: Month in [1, 12].
-        day: Day of month in [1, 31].
-
-    Returns:
-        Signed number of days since 1970-01-01.
-    """
-    var y = year
-    var m = month
-    if m >= 3:
-        m -= 3
-    else:
-        m += 9
-        y -= 1
-    var era: Int64
-    if y >= 0:
-        era = y // 400
-    else:
-        era = (y - 399) // 400
-    var yoe = y - era * 400
-    var doy = (153 * m + 2) // 5 + day - 1
-    var doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
-    return era * 146097 + doe - 719468
-
-
-@always_inline
-def _pad2(n: Int64) -> String:
-    """Return `n` as a zero-padded two-digit string.
-
-    Args:
-        n: A non-negative integer in [0, 99].
-
-    Returns:
-        A string of exactly two decimal digits.
-    """
-    if n < 10:
-        return "0" + String(n)
-    return String(n)
-
-
-@always_inline
-def _pad4(n: Int64) -> String:
-    """Return `n` as a zero-padded four-digit string.
-
-    Args:
-        n: A non-negative integer in [0, 9999].
-
-    Returns:
-        A string of at least four decimal digits, zero-padded on the left.
-    """
-    if n < 10:
-        return "000" + String(n)
-    if n < 100:
-        return "00" + String(n)
-    if n < 1000:
-        return "0" + String(n)
-    return String(n)
-
-
-@always_inline
-def _pad6(n: Int64) -> String:
-    """Return `n` as a zero-padded six-digit string.
-
-    Args:
-        n: A non-negative integer in [0, 999999].
-
-    Returns:
-        A string of exactly six decimal digits.
-    """
-    if n < 10:
-        return "00000" + String(n)
-    if n < 100:
-        return "0000" + String(n)
-    if n < 1000:
-        return "000" + String(n)
-    if n < 10000:
-        return "00" + String(n)
-    if n < 100000:
-        return "0" + String(n)
-    return String(n)
-
-
-@always_inline
-def _parse_int(s: String, start: Int, end: Int) raises -> Int64:
-    """Parse a decimal integer from a substring of `s`.
-
-    Args:
-        s: The source string.
-        start: Start index (inclusive).
-        end: End index (exclusive).
-
-    Returns:
-        The parsed integer value.
-
-    Raises:
-        Error: If any character is not a decimal digit.
-    """
-    var result: Int64 = 0
-    var i = start
-    while i < end:
-        var c = Int64(s.as_bytes()[i]) - 48  # ord('0') == 48
-        if c < 0 or c > 9:
-            raise Error("tempo: expected digit at position " + String(i))
-        result = result * 10 + c
-        i += 1
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Timestamp struct
-# ---------------------------------------------------------------------------
-
-
-struct Timestamp(Copyable, Hashable, Writable):
-    """A UTC timestamp with microsecond resolution.
-
-    Internally stores (Unix seconds, microseconds) as `(Int64, Int32)`.
-    All methods treat the value as UTC. The range covers the full POSIX
-    timestamp domain (roughly 292 billion years from the epoch).
-
-    Example:
-
-        var t = Timestamp.now()
-        print(t.format_iso8601())      # "2026-04-06T14:30:00Z"
-        var later = t.add(Duration.from_days(1))
-        print(later.since(t).hours())  # 24
+    Internally stored as `(secs: Int64, nsecs: Int32)` with invariant
+    `0 <= nsecs < 1_000_000_000` so exact epoch time is
+    `secs + nsecs * 10^-9` seconds (including negative pre-epoch timestamps).
     """
 
     var _secs: Int64
-    """Seconds since 1970-01-01T00:00:00Z."""
-
-    var _usecs: Int32
-    """Microseconds component in [0, 999999]."""
+    var _nsecs: Int32
 
     @always_inline
-    def __init__(out self, secs: Int64 = 0, usecs: Int32 = 0):
-        """Construct a Timestamp from raw (seconds, microseconds) components.
+    def __init__(out self):
+        """Construct the Unix epoch (`1970-01-01T00:00:00Z`)."""
+        self._secs = 0
+        self._nsecs = 0
 
-        Args:
-            secs: Seconds since the Unix epoch (may be negative).
-            usecs: Microseconds component in [0, 999999].
+    @always_inline
+    def __init__(out self, secs: Int64, nsecs: Int32 = 0):
+        """Construct a Timestamp from Unix seconds and optional nanoseconds.
+
+        Normalizes `nsecs` into `[0, 999_999_999]`.
         """
-        self._secs = secs
-        self._usecs = usecs
+        if nsecs >= 0 and nsecs < _NANOS_PER_SEC:
+            self._secs = secs
+            self._nsecs = nsecs
+        else:
+            var ns64 = Int64(nsecs)
+            var q = ns64 // _NANOS_PER_SEC_I64
+            var r = ns64 - q * _NANOS_PER_SEC_I64
+            if r < 0:
+                q -= 1
+                r += _NANOS_PER_SEC_I64
+            self._secs = secs + q
+            self._nsecs = Int32(r)
+
+    @staticmethod
+    @always_inline
+    def _from_normalized(secs: Int64, nsecs: Int32) -> Timestamp:
+        var t = Timestamp()
+        t._secs = secs
+        t._nsecs = nsecs
+        return t
 
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
 
     @staticmethod
+    @always_inline
+    def unix_epoch() -> Timestamp:
+        """Return `1970-01-01T00:00:00Z`."""
+        return Timestamp()
+
+    @staticmethod
+    @always_inline
     def now() -> Timestamp:
-        """Return the current UTC time obtained via `gettimeofday(2)`.
-
-        Returns:
-            A Timestamp representing the current wall-clock time in UTC.
-
-        Example:
-
-            var t = Timestamp.now()
-            print(t.unix_secs())  # e.g. 1775400000
+        """Return current UTC wall-clock time via `clock_gettime(CLOCK_REALTIME)`.
         """
-        var tv = _get_time()
-        return Timestamp(tv[0], tv[1])
+        var tv = realtime_now()
+        return Timestamp._from_normalized(tv[0], tv[1])
+
+    @staticmethod
+    @always_inline
+    def now_coarse() -> Timestamp:
+        """Return a fast coarse UTC wall-clock time (~5 ns on Linux).
+
+        Uses `CLOCK_REALTIME_COARSE` on Linux and falls back to `CLOCK_REALTIME`
+        on macOS and BSD.
+        """
+        var tv = realtime_now_coarse()
+        return Timestamp._from_normalized(tv[0], tv[1])
+
+    @staticmethod
+    @always_inline
+    def from_parts(secs: Int64, nsecs: Int32) raises -> Timestamp:
+        """Construct a Timestamp from exact `(secs, nsecs)` requiring `0 <= nsecs < 10^9`.
+        """
+        if nsecs < 0 or nsecs >= _NANOS_PER_SEC:
+            raise Error(
+                "tempo: timestamp nanoseconds out of range [0, 999999999]: "
+                + String(nsecs)
+            )
+        return Timestamp._from_normalized(secs, nsecs)
 
     @staticmethod
     @always_inline
     def from_unix_secs(s: Int64) -> Timestamp:
-        """Construct a Timestamp from a Unix second count.
-
-        Args:
-            s: Seconds since 1970-01-01T00:00:00Z.
-
-        Returns:
-            A Timestamp with zero microseconds.
-
-        Example:
-
-            var t = Timestamp.from_unix_secs(0)
-            print(t.format_iso8601())  # "1970-01-01T00:00:00Z"
-        """
-        return Timestamp(s, 0)
+        """Construct a Timestamp from whole Unix seconds."""
+        return Timestamp._from_normalized(s, 0)
 
     @staticmethod
     @always_inline
     def from_unix_ms(ms: Int64) -> Timestamp:
-        """Construct a Timestamp from a Unix millisecond count.
-
-        Args:
-            ms: Milliseconds since 1970-01-01T00:00:00Z.
-
-        Returns:
-            A Timestamp with sub-second microseconds preserved.
-
-        Example:
-
-            var t = Timestamp.from_unix_ms(1000)
-            print(t.unix_secs())  # 1
+        """Construct a Timestamp from signed Unix milliseconds (floor-normalized).
         """
-        var s = ms // 1000
-        var us = Int32((ms % 1000) * 1000)
-        return Timestamp(s, us)
+        var q = ms // 1_000
+        var r = ms - q * 1_000
+        if r < 0:
+            q -= 1
+            r += 1_000
+        return Timestamp._from_normalized(q, Int32(r * 1_000_000))
 
     @staticmethod
-    def parse_iso8601(s: String) raises -> Timestamp:
-        """Parse an ISO 8601 UTC timestamp string.
-
-        Accepted formats:
-            - `"YYYY-MM-DDTHH:MM:SSZ"`
-            - `"YYYY-MM-DDTHH:MM:SS.ffffffZ"`
-            - `"YYYY-MM-DDTHH:MM:SS"` (no timezone suffix, assumed UTC)
-
-        Args:
-            s: An ISO 8601 timestamp string.
-
-        Returns:
-            A Timestamp representing the given UTC time.
-
-        Raises:
-            Error: If the string is malformed or contains an out-of-range
-                component.
-
-        Example:
-
-            var t = Timestamp.parse_iso8601("2026-04-06T14:30:00Z")
-            print(t.unix_secs())  # 1775471400
+    @always_inline
+    def from_unix_us(us: Int64) -> Timestamp:
+        """Construct a Timestamp from signed Unix microseconds (floor-normalized).
         """
-        var n = s.byte_length()
-        if n < 19:
-            raise Error("tempo: ISO 8601 string too short: " + s)
+        var q = us // 1_000_000
+        var r = us - q * 1_000_000
+        if r < 0:
+            q -= 1
+            r += 1_000_000
+        return Timestamp._from_normalized(q, Int32(r * 1_000))
 
-        var year = _parse_int(s, 0, 4)
-        var month = _parse_int(s, 5, 7)
-        var day = _parse_int(s, 8, 10)
-        var hour = _parse_int(s, 11, 13)
-        var minute = _parse_int(s, 14, 16)
-        var sec = _parse_int(s, 17, 19)
+    @staticmethod
+    @always_inline
+    def from_unix_ns(ns: Int64) -> Timestamp:
+        """Construct a Timestamp from signed Unix nanoseconds (floor-normalized).
+        """
+        var q = ns // _NANOS_PER_SEC_I64
+        var r = ns - q * _NANOS_PER_SEC_I64
+        if r < 0:
+            q -= 1
+            r += _NANOS_PER_SEC_I64
+        return Timestamp._from_normalized(q, Int32(r))
 
-        # Validate ranges.
-        if month < 1 or month > 12:
-            raise Error("tempo: month out of range: " + String(month))
-        if day < 1 or day > 31:
-            raise Error("tempo: day out of range: " + String(day))
-        if hour > 23:
-            raise Error("tempo: hour out of range: " + String(hour))
-        if minute > 59:
-            raise Error("tempo: minute out of range: " + String(minute))
-        if sec > 60:
-            raise Error("tempo: second out of range: " + String(sec))
+    @staticmethod
+    def from_utc(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int = 0,
+        minute: Int = 0,
+        second: Int = 0,
+        nanosecond: Int = 0,
+    ) raises -> Timestamp:
+        """Construct a UTC Timestamp from validated calendar fields."""
+        var dt = DateTime.new(
+            year, month, day, hour, minute, second, nanosecond
+        )
+        var sn = dt.to_epoch_secs_nsecs()
+        return Timestamp._from_normalized(sn[0], sn[1])
 
-        var days = _ymd_to_days(year, month, day)
-        var total_secs = days * 86400 + hour * 3600 + minute * 60 + sec
-
-        # Parse optional fractional seconds: ".ffffff"
-        var usecs: Int32 = 0
-        if n > 19 and Int(s.as_bytes()[19]) == 46:  # ord('.') == 46
-            # Read up to 6 fractional digits.
-            var frac_start = 20
-            var frac_end = frac_start
-            while frac_end < n and frac_end - frac_start < 6:
-                var c = Int(s.as_bytes()[frac_end]) - 48
-                if c < 0 or c > 9:
-                    break
-                frac_end += 1
-            var frac_digits = frac_end - frac_start
-            var frac = _parse_int(s, frac_start, frac_end)
-            # Scale to microseconds (6 digits).
-            var scale: Int64 = 1
-            for _ in range(6 - frac_digits):
-                scale *= 10
-            usecs = Int32(frac * scale)
-
-        return Timestamp(total_secs, usecs)
+    @staticmethod
+    @always_inline
+    def from_date_time(
+        dt: DateTime, offset: Offset = Offset.utc()
+    ) -> Timestamp:
+        """Construct a UTC Timestamp from a civil `DateTime` and fixed `Offset`.
+        """
+        var sn = dt.to_epoch_secs_nsecs()
+        return Timestamp._from_normalized(
+            sn[0] - Int64(offset.total_secs()), sn[1]
+        )
 
     # -------------------------------------------------------------------------
-    # Accessors
+    # Parsing (SIMD RFC 3339 / ISO 8601, HTTP-date, RFC 2822, strptime)
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    @always_inline
+    def parse_iso8601(s: StringSpan) raises -> Timestamp:
+        """Parse an ISO 8601 / RFC 3339 timestamp string (UTC assumed if no suffix).
+
+        Uses 16-byte SIMD validation with strict Gregorian calendar bounds.
+        Accepts `"YYYY-MM-DDTHH:MM:SSZ"`, fractional 1-9 digits, `±HH:MM` /
+        `±HHMM` offsets, space or `T`/`t` separator, and optional missing suffix.
+        """
+        var res = parse_rfc3339_checked(s, require_tz=False)
+        return Timestamp._from_normalized(res[0], res[1])
+
+    @staticmethod
+    @always_inline
+    def try_parse_iso8601(s: StringSpan) -> Optional[Timestamp]:
+        """Parse an ISO 8601 timestamp without raising, returning `None` on error.
+        """
+        var res = parse_rfc3339_fast(s.as_bytes(), require_tz=False)
+        if not res[3]:
+            return None
+        return Timestamp._from_normalized(res[0], res[1])
+
+    @staticmethod
+    @always_inline
+    def parse_rfc3339(s: StringSpan) raises -> Timestamp:
+        """Parse a strict RFC 3339 timestamp (requires `Z`/`z` or `±HH:MM` suffix).
+        """
+        var res = parse_rfc3339_checked(s, require_tz=True)
+        return Timestamp._from_normalized(res[0], res[1])
+
+    @staticmethod
+    @always_inline
+    def try_parse_rfc3339(s: StringSpan) -> Optional[Timestamp]:
+        """Parse a strict RFC 3339 timestamp without raising."""
+        var res = parse_rfc3339_fast(s.as_bytes(), require_tz=True)
+        if not res[3]:
+            return None
+        return Timestamp._from_normalized(res[0], res[1])
+
+    @staticmethod
+    def parse_comptime[s: StringLiteral]() -> Timestamp:
+        """Parse an ISO 8601 / RFC 3339 literal at compile time (0 ns runtime cost).
+        """
+        comptime result = _comptime_parse_timestamp[s]()
+        return result
+
+    @staticmethod
+    def parse_http_date(s: StringSpan) raises -> Timestamp:
+        """Parse an RFC 9110 HTTP-date (IMF-fixdate, obsolete RFC 850, or asctime).
+        """
+        var res = parse_http_or_rfc2822(s)
+        return Timestamp._from_normalized(res[0], 0)
+
+    @staticmethod
+    def try_parse_http_date(s: StringSpan) -> Optional[Timestamp]:
+        """Parse an RFC 9110 HTTP-date without raising."""
+        try:
+            return Timestamp.parse_http_date(s)
+        except:
+            return None
+
+    @staticmethod
+    def parse_rfc2822(s: StringSpan) raises -> Timestamp:
+        """Parse an RFC 2822 email/header timestamp string into UTC `Timestamp`.
+        """
+        var res = parse_http_or_rfc2822(s)
+        return Timestamp._from_normalized(res[0], 0)
+
+    @staticmethod
+    def parse(s: StringSpan, fmt: StringSpan) raises -> Timestamp:
+        """Parse a timestamp using a `strptime`-style format string.
+
+        If `fmt` includes `%z` or `%:z`, the parsed offset is applied to obtain
+        UTC; otherwise the parsed date-time is interpreted as UTC.
+        """
+        var res = strptime_parse(s, fmt)
+        var off = res[1].value() if res[1] else Offset.utc()
+        return Timestamp.from_date_time(res[0], off)
+
+    # -------------------------------------------------------------------------
+    # Accessors & Civil Projections
     # -------------------------------------------------------------------------
 
     @always_inline
     def unix_secs(self) -> Int64:
-        """Return the Unix timestamp in whole seconds.
-
-        Returns:
-            Seconds since 1970-01-01T00:00:00Z.
-
-        Example:
-
-            print(Timestamp.from_unix_secs(3600).unix_secs())  # 3600
-        """
         return self._secs
 
     @always_inline
     def unix_ms(self) -> Int64:
-        """Return the Unix timestamp in milliseconds.
+        return self._secs * 1_000 + Int64(self._nsecs) // 1_000_000
 
-        Returns:
-            Milliseconds since 1970-01-01T00:00:00Z.
+    @always_inline
+    def unix_us(self) -> Int64:
+        return self._secs * 1_000_000 + Int64(self._nsecs) // 1_000
 
-        Example:
+    @always_inline
+    def unix_ns(self) -> Int64:
+        return self._secs * _NANOS_PER_SEC_I64 + Int64(self._nsecs)
 
-            print(Timestamp.from_unix_ms(1500).unix_ms())  # 1500
-        """
-        return self._secs * 1000 + Int64(self._usecs) // 1000
+    @always_inline
+    def nsecs(self) -> Int32:
+        return self._nsecs
 
     @always_inline
     def usecs(self) -> Int32:
-        """Return the sub-second microseconds component.
+        return self._nsecs // 1_000
 
-        Returns:
-            Microseconds in [0, 999999].
+    @always_inline
+    def millis(self) -> Int32:
+        return self._nsecs // 1_000_000
 
-        Example:
-
-            var t = Timestamp.from_unix_ms(1001)
-            print(t.usecs())  # 1000
-        """
-        return self._usecs
-
-    # -------------------------------------------------------------------------
-    # Arithmetic
-    # -------------------------------------------------------------------------
-
-    def add(self, d: Duration) -> Timestamp:
-        """Return a new Timestamp shifted forward by a Duration.
-
-        Negative durations shift backwards.
-
-        Args:
-            d: The Duration to add.
-
-        Returns:
-            A new Timestamp equal to `self + d`.
-
-        Example:
-
-            var t = Timestamp.from_unix_secs(0)
-            var later = t.add(Duration.from_hours(1))
-            print(later.unix_secs())  # 3600
-        """
-        return Timestamp(self._secs + d.secs(), self._usecs)
-
-    def since(self, earlier: Timestamp) -> Duration:
-        """Return the Duration from `earlier` to `self`.
-
-        A positive result means `self` is after `earlier`; a negative
-        result means `self` is before `earlier`.
-
-        Microsecond components are ignored; only whole seconds are compared.
-
-        Args:
-            earlier: The reference Timestamp.
-
-        Returns:
-            A Duration equal to `self - earlier` in whole seconds.
-
-        Example:
-
-            var a = Timestamp.from_unix_secs(0)
-            var b = Timestamp.from_unix_secs(7200)
-            print(b.since(a).hours())  # 2
-        """
-        return Duration(self._secs - earlier._secs)
-
-    # -------------------------------------------------------------------------
-    # ISO 8601 formatting
-    # -------------------------------------------------------------------------
-
-    def format_iso8601(self) -> String:
-        """Format the timestamp as an ISO 8601 UTC string.
-
-        Produces `"YYYY-MM-DDTHH:MM:SSZ"` when microseconds are zero, or
-        `"YYYY-MM-DDTHH:MM:SS.ffffffZ"` when they are non-zero.
-
-        Returns:
-            An ISO 8601 UTC string.
-
-        Example:
-
-            var t = Timestamp.from_unix_secs(0)
-            print(t.format_iso8601())  # "1970-01-01T00:00:00Z"
-        """
-        var days = self._secs // 86400
-        var time_secs = self._secs % 86400
-        if time_secs < 0:
-            days -= 1
-            time_secs += 86400
-
-        var ymd = _days_to_ymd(days)
-        var yy = ymd[0]
-        var mm = ymd[1]
-        var dd = ymd[2]
-        var h = time_secs // 3600
-        var rem = time_secs % 3600
-        var mi = rem // 60
-        var s = rem % 60
-
-        var base = (
-            _pad4(yy)
-            + "-"
-            + _pad2(mm)
-            + "-"
-            + _pad2(dd)
-            + "T"
-            + _pad2(h)
-            + ":"
-            + _pad2(mi)
-            + ":"
-            + _pad2(s)
+    @always_inline
+    def to_datetime(self, offset: Offset = Offset.utc()) -> DateTime:
+        return DateTime.from_epoch_secs_nsecs(
+            self._secs + Int64(offset.total_secs()), self._nsecs
         )
-        if self._usecs != 0:
-            return base + "." + _pad6(Int64(self._usecs)) + "Z"
-        return base + "Z"
+
+    @always_inline
+    def date(self, offset: Offset = Offset.utc()) -> Date:
+        var local = self._secs + Int64(offset.total_secs())
+        var days = local // _SECS_PER_DAY
+        if local - days * _SECS_PER_DAY < 0:
+            days -= 1
+        return Date.from_days_since_epoch(days)
+
+    @always_inline
+    def time(self, offset: Offset = Offset.utc()) -> Time:
+        var local = self._secs + Int64(offset.total_secs())
+        var rem = local % _SECS_PER_DAY
+        if rem < 0:
+            rem += _SECS_PER_DAY
+        var t = Int(rem)
+        var h = t // 3600
+        var r = t - h * 3600
+        var m = r // 60
+        var s = r - m * 60
+        return Time._unchecked(h, m, s, Int(self._nsecs))
+
+    @always_inline
+    def is_past(self) -> Bool:
+        return self < Timestamp.now()
+
+    @always_inline
+    def is_future(self) -> Bool:
+        return self > Timestamp.now()
 
     # -------------------------------------------------------------------------
-    # Comparison
+    # Arithmetic & Truncation
+    # -------------------------------------------------------------------------
+
+    @always_inline
+    def add(self, d: Duration) -> Timestamp:
+        return self + d
+
+    @always_inline
+    def sub(self, d: Duration) -> Timestamp:
+        return self - d
+
+    @always_inline
+    def since(self, earlier: Timestamp) -> Duration:
+        return self - earlier
+
+    @always_inline
+    def until(self, later: Timestamp) -> Duration:
+        return later - self
+
+    @always_inline
+    def __add__(self, d: Duration) -> Timestamp:
+        var ns = self._nsecs + d.raw_nsecs()
+        var carry = Int32(ns >= _NANOS_PER_SEC)
+        return Timestamp._from_normalized(
+            self._secs + d.raw_secs() + Int64(carry),
+            ns - carry * _NANOS_PER_SEC,
+        )
+
+    @always_inline
+    def __sub__(self, d: Duration) -> Timestamp:
+        var ns = self._nsecs - d.raw_nsecs()
+        var borrow = Int32(ns < 0)
+        return Timestamp._from_normalized(
+            self._secs - d.raw_secs() - Int64(borrow),
+            ns + borrow * _NANOS_PER_SEC,
+        )
+
+    @always_inline
+    def __sub__(self, earlier: Timestamp) -> Duration:
+        var ns = self._nsecs - earlier._nsecs
+        var borrow = Int32(ns < 0)
+        return Duration._from_normalized(
+            self._secs - earlier._secs - Int64(borrow),
+            ns + borrow * _NANOS_PER_SEC,
+        )
+
+    @always_inline
+    def truncate_to_millis(self) -> Timestamp:
+        return Timestamp._from_normalized(
+            self._secs, (self._nsecs // 1_000_000) * 1_000_000
+        )
+
+    @always_inline
+    def truncate_to_secs(self) -> Timestamp:
+        return Timestamp._from_normalized(self._secs, 0)
+
+    @always_inline
+    def truncate_to_minutes(self) -> Timestamp:
+        var r = self._secs % 60
+        if r < 0:
+            r += 60
+        return Timestamp._from_normalized(self._secs - r, 0)
+
+    @always_inline
+    def truncate_to_hours(self) -> Timestamp:
+        var r = self._secs % 3600
+        if r < 0:
+            r += 3600
+        return Timestamp._from_normalized(self._secs - r, 0)
+
+    @always_inline
+    def truncate_to_days(self) -> Timestamp:
+        var r = self._secs % _SECS_PER_DAY
+        if r < 0:
+            r += _SECS_PER_DAY
+        return Timestamp._from_normalized(self._secs - r, 0)
+
+    # -------------------------------------------------------------------------
+    # Zero-Allocation & String Formatting
+    # -------------------------------------------------------------------------
+
+    @always_inline
+    def to_iso8601_bytes(
+        self, offset: Offset = Offset.utc(), precision: Int = -1
+    ) -> Tuple[Array[UInt8, 40], Int]:
+        """Format as ISO 8601 / RFC 3339 into a stack `Array[UInt8, 40]` with zero heap allocations.
+
+        Returns `(buffer, byte_length)`.
+        """
+        var buf = Array[UInt8, 40](uninitialized=True)
+        var n = format_iso8601_buf(
+            self._secs,
+            self._nsecs,
+            offset.total_secs(),
+            z_for_utc=offset.is_utc(),
+            precision=precision,
+            ptr=buf.unsafe_ptr(),
+        )
+        return (buf^, n)
+
+    @always_inline
+    def format_iso8601_into[
+        origin: MutOrigin
+    ](
+        self,
+        mut buf: Span[UInt8, origin],
+        offset: Offset = Offset.utc(),
+        precision: Int = -1,
+    ) -> Int:
+        """Write ISO 8601 / RFC 3339 directly into caller buffer `buf` (`len >= 40`).
+        """
+        return format_iso8601_buf(
+            self._secs,
+            self._nsecs,
+            offset.total_secs(),
+            z_for_utc=offset.is_utc(),
+            precision=precision,
+            ptr=buf.unsafe_ptr(),
+        )
+
+    @always_inline
+    def format_iso8601(self, precision: Int = -1) -> String:
+        """Format as an ISO 8601 / RFC 3339 UTC string.
+
+        Fast path writes 20-byte whole-second UTC timestamps directly into
+        Mojo's inline SSO `String` with zero heap allocations.
+
+        Args:
+            precision: `-1` (AutoSi: omit if zero, else 3/6/9 digits), or
+                explicit `0`, `3`, `6`, or `9` fractional digits.
+        """
+        if (
+            (precision == 0 or (precision < 0 and self._nsecs == 0))
+            and self._secs >= _MIN_4DIGIT_YEAR_SECS
+            and self._secs <= _MAX_4DIGIT_YEAR_SECS
+        ):
+            var s = String(unsafe_uninit_length=20)
+            _ = format_iso8601_buf(
+                self._secs,
+                0,
+                0,
+                z_for_utc=True,
+                precision=0,
+                ptr=s.unsafe_ptr_mut(),
+            )
+            return s^
+        var buf = Array[UInt8, 40](uninitialized=True)
+        var n = format_iso8601_buf(
+            self._secs,
+            self._nsecs,
+            0,
+            z_for_utc=True,
+            precision=precision,
+            ptr=buf.unsafe_ptr(),
+        )
+        return string_from_bytes(buf.unsafe_ptr(), n)
+
+    def format_rfc3339(
+        self, offset: Offset = Offset.utc(), precision: Int = -1
+    ) -> String:
+        """Format as RFC 3339 at `offset` (`Z` when UTC, `±HH:MM` otherwise)."""
+        if offset.is_utc():
+            return self.format_iso8601(precision=precision)
+        var buf = Array[UInt8, 40](uninitialized=True)
+        var n = format_iso8601_buf(
+            self._secs,
+            self._nsecs,
+            offset.total_secs(),
+            z_for_utc=False,
+            precision=precision,
+            ptr=buf.unsafe_ptr(),
+        )
+        return string_from_bytes(buf.unsafe_ptr(), n)
+
+    @always_inline
+    def to_http_date_bytes(self) -> Array[UInt8, 29]:
+        """Format as exact 29-byte RFC 9110 IMF-fixdate with zero heap allocations.
+        """
+        var buf = Array[UInt8, 29](uninitialized=True)
+        _ = format_http_date_buf(self._secs, buf.unsafe_ptr())
+        return buf^
+
+    @always_inline
+    def format_http_date(self) -> String:
+        """Format as RFC 9110 HTTP-date (`"Sun, 06 Nov 1994 08:49:37 GMT"`)."""
+        var s = String(unsafe_uninit_length=29)
+        _ = format_http_date_buf(self._secs, s.unsafe_ptr_mut())
+        return s^
+
+    def format(self, fmt: StringSpan, offset: Offset = Offset.utc()) -> String:
+        """Format this timestamp using `strftime`-style directives at `offset`.
+        """
+        var abbrev = StaticString("UTC") if offset.is_utc() else StaticString(
+            ""
+        )
+        return strftime_format(
+            self.to_datetime(offset),
+            offset.total_secs(),
+            StringSpan(abbrev),
+            fmt,
+        )
+
+    # -------------------------------------------------------------------------
+    # Comparison, Hashing, Writable
     # -------------------------------------------------------------------------
 
     @always_inline
     def __eq__(self, other: Timestamp) -> Bool:
-        """Return True if both timestamps represent the same instant.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if seconds and microseconds are equal.
-        """
-        return self._secs == other._secs and self._usecs == other._usecs
+        return self._secs == other._secs and self._nsecs == other._nsecs
 
     @always_inline
     def __ne__(self, other: Timestamp) -> Bool:
-        """Return True if the timestamps differ.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if seconds or microseconds differ.
-        """
-        return self._secs != other._secs or self._usecs != other._usecs
+        return self._secs != other._secs or self._nsecs != other._nsecs
 
     @always_inline
     def __lt__(self, other: Timestamp) -> Bool:
-        """Return True if `self` is before `other`.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if `self` occurs strictly before `other`.
-        """
         if self._secs != other._secs:
             return self._secs < other._secs
-        return self._usecs < other._usecs
+        return self._nsecs < other._nsecs
 
     @always_inline
     def __le__(self, other: Timestamp) -> Bool:
-        """Return True if `self` is at or before `other`.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if `self` occurs at or before `other`.
-        """
         if self._secs != other._secs:
             return self._secs < other._secs
-        return self._usecs <= other._usecs
+        return self._nsecs <= other._nsecs
 
     @always_inline
     def __gt__(self, other: Timestamp) -> Bool:
-        """Return True if `self` is after `other`.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if `self` occurs strictly after `other`.
-        """
         if self._secs != other._secs:
             return self._secs > other._secs
-        return self._usecs > other._usecs
+        return self._nsecs > other._nsecs
 
     @always_inline
     def __ge__(self, other: Timestamp) -> Bool:
-        """Return True if `self` is at or after `other`.
-
-        Args:
-            other: Timestamp to compare.
-
-        Returns:
-            True if `self` occurs at or after `other`.
-        """
         if self._secs != other._secs:
             return self._secs > other._secs
-        return self._usecs >= other._usecs
+        return self._nsecs >= other._nsecs
 
-    # -------------------------------------------------------------------------
-    # Hashing
-    # -------------------------------------------------------------------------
-
-    def __hash__(self) -> UInt:
-        """Return a hash of this Timestamp.
-
-        Combines the seconds and microseconds fields using a simple
-        multiplicative mix.
-
-        Returns:
-            A hash value suitable for use in collections.
+    @always_inline
+    def __hash__[H: Hasher](self, mut hasher: H):
+        """Feed `(secs, nsecs)` as a SIMD pair into `hasher` for `Dict`/`Set`.
         """
-        # FNV-1a over the 12 bytes of (secs, usecs).
-        var h: UInt = 14695981039346656037
-        var s = self._secs
-        for _ in range(8):
-            h ^= UInt(Int(s & 0xFF))
-            h *= UInt(1099511628211)
-            s >>= 8
-        var u = self._usecs
-        for _ in range(4):
-            h ^= UInt(Int(u & 0xFF))
-            h *= UInt(1099511628211)
-            u >>= 8
-        return h
-
-    # -------------------------------------------------------------------------
-    # Formatting
-    # -------------------------------------------------------------------------
+        hasher._update_with_simd(
+            SIMD[DType.int64, 2](self._secs, Int64(self._nsecs))
+        )
 
     def write_to[W: Writer](self, mut writer: W):
-        """Write the ISO 8601 UTC representation to a writer.
-
-        Parameters:
-            W: A type implementing the `Writer` trait.
-
-        Args:
-            writer: The writer to write to.
+        """Write ISO 8601 UTC representation directly with zero heap allocations.
         """
-        writer.write(self.format_iso8601())
+        var buf = Array[UInt8, 40](uninitialized=True)
+        var n = format_iso8601_buf(
+            self._secs,
+            self._nsecs,
+            0,
+            z_for_utc=True,
+            precision=-1,
+            ptr=buf.unsafe_ptr(),
+        )
+        writer.write(
+            StringSpan(
+                unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n)
+            )
+        )
 
     def __str__(self) -> String:
-        """Return the ISO 8601 UTC string representation.
-
-        Returns:
-            A string like `"2026-04-06T14:30:00Z"`.
-
-        Example:
-
-            var t = Timestamp.from_unix_secs(0)
-            print(t)  # "1970-01-01T00:00:00Z"
-        """
         return self.format_iso8601()
