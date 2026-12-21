@@ -1,0 +1,20 @@
+name = "tempo-formal"
+version = "0.1.0"
+defaultTargets = ["Tempo"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "Tempo"
+
+# Differential-testing oracle: executable impl/spec models (formal/difftest/).
+[[lean_lib]]
+name = "Oracle"
+roots = ["Oracle.Main"]
+globs = ["Oracle.+"]
+
+[[lean_exe]]
+name = "tempo-oracle"
+root = "Oracle.Main"

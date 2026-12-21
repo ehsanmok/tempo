@@ -73,3 +73,10 @@ bench = "mojo -I . benchmark/bench.mojo"
 # Quality gates (run under lean default env)
 precompile-check = "mojo precompile -Werror tempo -o /tmp/tempo.mojoc && rm -f /tmp/tempo.mojoc"
 format-check     = "bash -c 'mojo format tempo tests examples benchmark && git diff --exit-code tempo tests examples benchmark || (echo \"Error: Code is not formatted. Run \\\"pixi run -e dev format\\\" to fix.\" && exit 1)'"
+
+# Formal verification (Lean 4 proofs, source-hash anchors, differential testing, mutation testing)
+formal-check     = "bash formal/scripts/check.sh"
+formal-anchors   = "python3 formal/scripts/anchors.py check --fail-on pinned"
+formal-difftest  = "python3 formal/difftest/run.py"
+formal-mutate    = "python3 formal/scripts/mutate.py"
+formal-spec-lock = "python3 formal/scripts/spec_guard.py --lock"

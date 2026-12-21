@@ -1,0 +1,23 @@
+# Model tiers for the drift gate (formal/scripts/anchors.py).
+#
+#   pinned    every commit that modifies a mirrored Mojo symbol must also
+#             update and re-verify the Lean model and refresh its anchor.
+#             Every pinned model has an executable differential-testing
+#             oracle under formal/difftest/ and mutation-testing coverage
+#             under formal/scripts/mutate.py.
+#   tracked   drift is reported; refresh in batches.
+#   archived  never drift-checked.
+
+[pinned]
+models = [
+    "Tempo/Calendar.lean",
+    "Tempo/Duration.lean",
+    "Tempo/Rfc3339.lean",
+    "Tempo/Rfc9557.lean",
+    "Tempo/HttpDate.lean",
+    "Tempo/Tzif.lean",
+    "Tempo/Disambiguation.lean",
+]
+
+[archived]
+models = []

@@ -8,6 +8,7 @@
 
 # Build outputs
 target/
+formal/.lake/
 
 # Mojo cache
 __pycache__/
