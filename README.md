@@ -8,7 +8,8 @@
   <a href="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml"><img src="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://ehsanmok.github.io/tempo/"><img src="https://github.com/ehsanmok/tempo/actions/workflows/docs.yaml/badge.svg?branch=main" alt="Docs"></a>
   <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-tempo-f59e0b" alt="mojo-forge"></a>
-  <a href="https://www.rfc-editor.org/rfc/rfc8536.html"><img src="https://img.shields.io/badge/RFC%203339%20%C2%B7%20RFC%208536%20%C2%B7%20POSIX-14b8a6" alt="RFC 3339 · RFC 8536 · POSIX"></a>
+  <a href="https://www.rfc-editor.org/rfc/rfc8536.html"><img src="https://img.shields.io/badge/RFC%203339%20%C2%B7%209557%20%C2%B7%208536%20%C2%B7%209110%20%C2%B7%205322-14b8a6" alt="RFC 3339 · 9557 · 8536 · 9110 · 5322"></a>
+  <a href="formal/REPORT.md"><img src="https://img.shields.io/badge/Lean%204-34%20Theorems%20%C2%B7%200%20sorry-6366f1" alt="Lean 4: 34 Theorems · 0 sorry"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
 </p>
 
@@ -121,6 +122,17 @@ Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_
 | `hash(Timestamp)` | **2.18 ns** | — | 48.4 ns | **22.2x** vs CPython |
 | `ZonedDateTime.from_timestamp` | **26.0 ns** | — | 277.4 ns | **10.7x** vs CPython |
 
+## Formal verification & RFC compliance
+
+`tempo` ships a [`formal/`](formal/README.md) verification suite in **Lean 4.34.1** modeled on [`flare/formal`](https://github.com/ehsanmok/flare/tree/main/formal) — covering RFC 3339 (§5.6 leap seconds), RFC 9557 (IXDTF critical flags & `Z`/`-00:00` projection), RFC 8536 (TZif v1/v2/v3 & POSIX TZ), RFC 9110 (strict HTTP-date), RFC 5322 (email dates), Neri-Schneider EAF calendar math, `Duration` normalization, and DST disambiguation:
+
+- **34 zero-`sorry` Lean 4 theorems** across 7 modules (`#print axioms` audited: standard axioms only).
+- **7 source-hash fidelity anchors** (`pixi run formal-anchors`) linking every Lean impl model to its Mojo source body.
+- **3,350 differential test cases** (`pixi run formal-difftest`) executing compiled Mojo drivers against the native Lean `tempo-oracle` across 9 targets (**0 mismatches**).
+- **100% mutation kill rate** (`pixi run formal-mutate`: **21/21 mutants killed** across all 7 verified domains).
+
+See [formal/REPORT.md](formal/REPORT.md) for the theorem inventory, RFC compliance matrix, and adversarial audit findings.
+
 ## Development & documentation
 
 ```bash
@@ -128,6 +140,9 @@ pixi run tests            # run all 6 test suites (including 3.65M-day sweep)
 pixi run examples         # run core, timezone/DST, and stopwatch examples
 pixi run bench            # run throughput benchmarks
 pixi run precompile-check # verify warning-free compilation with -Werror
+pixi run formal-check     # verify 34 Lean 4 theorems, axioms, and source-hash anchors
+pixi run formal-difftest  # run Lean oracle vs compiled Mojo (3,350 cases)
+pixi run formal-mutate    # run 21-mutant mutation testing suite (100% kill rate)
 pixi run -e dev docs      # serve local mojodoc site
 ```
 
