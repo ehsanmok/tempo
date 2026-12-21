@@ -5,7 +5,7 @@
 <h1 align="center">tempo</h1>
 
 <p align="center">
-  <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-tempo-f59e0b?style=flat-square" alt="mojo-forge"></a>
+  <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-v1.0.0-f59e0b?style=flat-square" alt="mojo-forge v1.0.0"></a>
   <a href="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/tempo/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
   <a href="https://ehsanmok.github.io/tempo/"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/tempo/docs.yaml?branch=main&label=docs&style=flat-square" alt="Docs"></a>
   <a href="docs/formal-verification.md"><img src="https://img.shields.io/badge/Lean%204-34%20theorems%20%C2%B7%200%20sorry-6366f1?style=flat-square" alt="Lean 4: 34 theorems, 0 sorry"></a>

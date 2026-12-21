@@ -40,8 +40,8 @@ For negative values (such as `Duration.from_millis(-1_500)` or pre-1970 `Timesta
 
 `_calendar.mojo` shifts the Unix epoch by `1,000,000` 400-year Gregorian eras (`400,000,000` years) so practical proleptic dates, including BCE years, stay positive in `UInt64`. Division by 146,097, 36,524, 1,461, and 153 is replaced by fixed-point multiply-shift Euclidean Affine Functions (Cassio Neri and Lorenz Schneider, *Software: Practice and Experience*, 2023):
 
-- `days_to_ymd`: 2.4 ns (~410M conversions/sec)
-- `ymd_to_days`: 0.29 ns (~3.4B conversions/sec)
+- `days_to_ymd`: 2.24 ns (~447M conversions/sec)
+- `ymd_to_days`: 0.28 ns (~3.5B conversions/sec)
 - Proved bijective across ±400 million years in `formal/Tempo/Calendar.lean` (`daysToYmd_valid_and_right_inv`, `daysToYmd_ymdToDays`) and swept exhaustively across all 3,652,425 days from `0000-01-01` through `9999-12-31` in `tests/test_calendar.mojo` against an independent Howard Hinnant implementation.
 
 ## 16-byte SIMD RFC 3339 parser and 2-digit LUT formatter
