@@ -135,6 +135,8 @@ Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_
 | `TimeZone.offset_at` (TZif / POSIX 2050) | 1.67 / 3.61 ns | n/a | 57.6 / 62.0 ns | 34.5x / 17.2x vs CPython |
 | `ZonedDateTime.from_timestamp` | 14.2 ns | n/a | 265.3 ns | 18.7x vs CPython |
 
+**Test machine:** Intel Xeon Platinum 8488C (x86_64, 16 cores / 32 threads, 32 MiB L2, 105 MiB L3), 123 GiB RAM, Linux 6.12 (`amzn2023`), Mojo `1.3.0 (421b1046)`, CPython `3.10.12`.
+
 ## Documentation
 
 | Guide | Topics |

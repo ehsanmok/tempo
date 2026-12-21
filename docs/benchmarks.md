@@ -42,6 +42,13 @@ python3 benchmark/bench_cpython.py
 | `TimeZone.offset_at` (POSIX 2050) | 3.61 ns | n/a | 62.0 ns | 17.2x vs CPython |
 | `ZonedDateTime.from_timestamp` | 14.2 ns | n/a | 265.3 ns | 18.7x vs CPython |
 
+### Test machine
+
+- **CPU:** Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 768 KiB L1d, 32 MiB L2, 105 MiB L3)
+- **Memory:** 123 GiB RAM
+- **OS:** Linux `6.12.113-138.209.amzn2023.x86_64`
+- **Toolchains:** Mojo `1.3.0 (421b1046)`, CPython `3.10.12`
+
 ## Where the gains come from
 
 1. SSO, 2-digit LUT, and division-free formatting (21.8x to 34.6x faster than `v0.2.3`): `v0.2.3` built ISO 8601 strings through repeated `String` concatenations (254.4 ns). `v1.0.0` uses unsigned `split_epoch_secs` (eliminating signed `idiv`), 16-bit and 32-bit packed writes from a 200-byte `_DIGIT_PAIRS` table, and direct 20-byte SSO `String` (11.7 ns) or stack `Array[UInt8, 40]` (7.4 ns) output. Fixed 29-byte HTTP-date formatting writes 4-byte SIMD weekday/month chunks in 5.7 ns (249x faster than CPython).
