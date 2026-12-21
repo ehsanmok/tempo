@@ -61,7 +61,7 @@ def main() raises:
 - `Timestamp`, `Duration`, and `Instant` are normalized 16-byte `(Int64, Int32)` structs with branchless arithmetic (0.62 ns), SIMD hashing (2.18 ns, usable directly in `Dict` and `Set`), Linux `CLOCK_*_COARSE` vDSO reads (3.5 ns), and `EINTR`-safe `sleep()`.
 - `Date`, `Time`, `DateTime`, and `Weekday` are explicitly naive civil calendar types backed by branchless Neri-Schneider Euclidean Affine Function (EAF) arithmetic (2.4 ns `days_to_ymd`, 0.29 ns `ymd_to_days`). The test suite sweeps all 3,652,425 days from `0000-01-01` through `9999-12-31`, and calendar arithmetic clamps overflowing month ends (`Jan 31 + 1 month -> Feb 28/29`).
 - `Offset`, `TimeZone`, `ZonedDateTime`, `TzifData`, and `PosixTzRule` read RFC 8536 TZif v1/v2/v3 files directly from `/usr/share/zoneinfo` with path-traversal checks, evaluate post-2038 POSIX TZ rules (including southern-hemisphere DST and 30-minute `Australia/Lord_Howe` shifts), resolve DST gaps and folds with four `Disambiguation` modes (`COMPATIBLE`, `EARLIER`, `LATER`, `REJECT`), and round-trip RFC 9557 IXDTF strings.
-- Codecs include a 16-byte SIMD RFC 3339 and ISO 8601 parser (10.7 ns), a 200-byte 2-digit lookup-table formatter that fits 20-byte UTC strings inside Mojo's inline SSO `String` (13.9 ns) or writes stack bytes directly (10.9 ns), strict RFC 9110 HTTP-date and RFC 5322 email-date parsers, locale-free `strftime`/`strptime`, non-raising `try_parse_*`, and compile-time `parse_comptime["..."]()`.
+- Codecs include a 16-byte SIMD and SWAR RFC 3339 and ISO 8601 parser (7.9 ns), a 200-byte 2-digit lookup-table formatter that fits 20-byte UTC strings inside Mojo's inline SSO `String` (11.7 ns) or writes stack bytes directly (7.4 ns), strict RFC 9110 HTTP-date (10.9 ns parse / 5.7 ns zero-alloc format) and RFC 5322 email-date parsers, locale-free `strftime`/`strptime`, non-raising `try_parse_*`, and compile-time `parse_comptime["..."]()`.
 - Core calendar math, duration normalization, RFC parsers, TZif validation, and DST disambiguation are formally verified in Lean 4, backed by differential and mutation testing.
 
 ## Install
@@ -122,17 +122,18 @@ Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_
 
 | Operation | `tempo v1.0.0` | `tempo v0.2.3` | CPython | Speedup |
 |---|---:|---:|---:|---:|
-| `Timestamp.now()` | 22.4 ns | 23.4 ns | 249.6 ns | 11.1x vs CPython |
-| `Timestamp.now_coarse()` | 3.5 ns | n/a | 249.6 ns | 70.9x vs CPython |
-| `parse_rfc3339` (UTC, SIMD) | 10.7 ns | n/a | 107.2 ns | 10.0x vs CPython |
-| `parse_http_date` (RFC 9110) | 18.6 ns | n/a | 2,400.3 ns | 129.4x vs CPython |
-| `format_iso8601` (`String`, SSO) | 13.9 ns | 254.4 ns | 736.3 ns | 18.3x vs v0.2.3 · 53.1x vs CPython |
-| `to_iso8601_bytes` (0-alloc) | 10.9 ns | 254.4 ns | 736.3 ns | 23.4x vs v0.2.3 · 67.7x vs CPython |
-| `to_http_date_bytes` (0-alloc) | 16.9 ns | n/a | 1,480.8 ns | 87.8x vs CPython |
-| `days_to_ymd` / `ymd_to_days` | 2.4 / 0.29 ns | n/a | n/a | 410M / 3.4B ops/s |
-| `Timestamp.__add__` | 0.62 ns | 0.38 ns | 60.0 ns | 96.2x vs CPython |
-| `hash(Timestamp)` | 2.18 ns | n/a | 48.4 ns | 22.2x vs CPython |
-| `ZonedDateTime.from_timestamp` | 26.0 ns | n/a | 277.4 ns | 10.7x vs CPython |
+| `Timestamp.now()` | 22.5 ns | 23.4 ns | 235.1 ns | 10.4x vs CPython |
+| `Timestamp.now_coarse()` | 3.7 ns | n/a | 235.1 ns | 63.0x vs CPython |
+| `parse_rfc3339` (UTC, SIMD) | 7.9 ns | n/a | 97.0 ns | 12.2x vs CPython |
+| `parse_http_date` (RFC 9110) | 10.9 ns | n/a | 2,294.1 ns | 210.8x vs CPython |
+| `format_iso8601` (`String`, SSO) | 11.7 ns | 254.4 ns | 706.1 ns | 21.8x vs v0.2.3 · 60.6x vs CPython |
+| `to_iso8601_bytes` (0-alloc) | 7.4 ns | 254.4 ns | 706.1 ns | 34.6x vs v0.2.3 · 96.0x vs CPython |
+| `to_http_date_bytes` (0-alloc) | 5.7 ns | n/a | 1,423.5 ns | 249.3x vs CPython |
+| `Duration.parse` (`"2h30m45s"`) | 8.9 ns | n/a | n/a | ~112M ops/s |
+| `days_to_ymd` / `ymd_to_days` | 2.24 / 0.28 ns | n/a | n/a | 447M / 3.5B ops/s |
+| `Timestamp.__add__` | 0.61 ns | 0.38 ns | 57.8 ns | 95.5x vs CPython |
+| `TimeZone.offset_at` (TZif / POSIX 2050) | 1.67 / 3.61 ns | n/a | 57.6 / 62.0 ns | 34.5x / 17.2x vs CPython |
+| `ZonedDateTime.from_timestamp` | 14.2 ns | n/a | 265.3 ns | 18.7x vs CPython |
 
 ## Documentation
 

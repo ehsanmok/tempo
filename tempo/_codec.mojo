@@ -9,12 +9,14 @@ Hot paths:
 - `format_http_date_buf`: fixed 29-byte IMF-fixdate (RFC 9110) formatter.
 """
 
-from std.collections import Array, Optional
+from std.collections import Optional
+from std.memory import bitcast
 from tempo._calendar import (
     days_in_month,
     days_to_ymd,
     month_full_name,
     month_short_name,
+    split_epoch_secs,
     weekday_from_days,
     weekday_full_name,
     weekday_short_name,
@@ -27,25 +29,56 @@ from tempo.offset import Offset
 
 comptime _SECS_PER_DAY: Int64 = 86400
 
-# Digit-lane mask for the 16-byte prefix "YYYY-MM-DDTHH:MM".
-comptime _ISO16_DIGIT_MASK = SIMD[DType.bool, 16](
-    True,
-    True,
-    True,
-    True,
-    False,
-    True,
-    True,
-    False,
-    True,
-    True,
-    False,
-    True,
-    True,
-    False,
-    True,
-    True,
+# Unified 16-byte SIMD bounds for "YYYY-MM-DD?HH:MM":
+# (v - _ISO16_LO) <= _ISO16_HI validates all 12 digits AND '-', '-', ':' in one op.
+comptime _ISO16_LO = SIMD[DType.uint8, 16](
+    48, 48, 48, 48, 45, 48, 48, 45, 48, 48, 0, 48, 48, 58, 48, 48
 )
+comptime _ISO16_HI = SIMD[DType.uint8, 16](
+    9, 9, 9, 9, 0, 9, 9, 0, 9, 9, 255, 9, 9, 0, 9, 9
+)
+
+# Unified 16-byte SIMD bounds for IMF-fixdate bytes 12..27: "YYYY HH:MM:SS GM".
+comptime _IMF16_LO = SIMD[DType.uint8, 16](
+    48, 48, 48, 48, 32, 48, 48, 58, 48, 48, 58, 48, 48, 32, 71, 77
+)
+comptime _IMF16_HI = SIMD[DType.uint8, 16](
+    9, 9, 9, 9, 0, 9, 9, 0, 9, 9, 0, 9, 9, 0, 0, 0
+)
+
+comptime _POW10_9 = SIMD[DType.int32, 16](
+    1_000_000_000,
+    100_000_000,
+    10_000_000,
+    1_000_000,
+    100_000,
+    10_000,
+    1_000,
+    100,
+    10,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+)
+
+comptime _WDAY_COMMA_LUT = StaticString("Mon,Tue,Wed,Thu,Fri,Sat,Sun,")
+comptime _MON_SPACE_LUT = StaticString(
+    "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec "
+)
+
+
+@always_inline
+def _pack_ci3(b: Span[UInt8, _], pos: Int) -> UInt32:
+    """Pack 3 ASCII bytes with bit 5 set (exact case-folding for a-z/A-Z)."""
+    return (
+        (UInt32(b[pos] | 32) << 16)
+        | (UInt32(b[pos + 1] | 32) << 8)
+        | UInt32(b[pos + 2] | 32)
+    )
 
 
 @always_inline
@@ -66,45 +99,53 @@ def _match_ci3(
     )
 
 
+# Branchless SIMD lookup tables for 3-letter English month & weekday names.
+comptime _MONTH_WORDS = SIMD[DType.uint32, 16](
+    0,
+    0x6A616E,  # 1: jan
+    0x666562,  # 2: feb
+    0x6D6172,  # 3: mar
+    0x617072,  # 4: apr
+    0x6D6179,  # 5: may
+    0x6A756E,  # 6: jun
+    0x6A756C,  # 7: jul
+    0x617567,  # 8: aug
+    0x736570,  # 9: sep
+    0x6F6374,  # 10: oct
+    0x6E6F76,  # 11: nov
+    0x646563,  # 12: dec
+    0,
+    0,
+    0,
+)
+comptime _MONTH_NUMS = SIMD[DType.uint32, 16](
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 0, 0
+)
+comptime _WDAY_WORDS = SIMD[DType.uint32, 8](
+    0x6D6F6E,  # mon
+    0x747565,  # tue
+    0x776564,  # wed
+    0x746875,  # thu
+    0x667269,  # fri
+    0x736174,  # sat
+    0x73756E,  # sun
+    0,
+)
+
+
+@always_inline
 def _parse_month_abbrev(b: Span[UInt8, _], pos: Int) -> Int:
     """Parse 3-letter case-insensitive English month name into `1..12` or `-1`.
     """
     if pos + 3 > len(b):
         return -1
-    var c0 = _ascii_lower(b[pos])
-    var c1 = _ascii_lower(b[pos + 1])
-    var c2 = _ascii_lower(b[pos + 2])
-    if c0 == 106:  # 'j'
-        if c1 == 97 and c2 == 110:  # jan
-            return 1
-        if c1 == 117 and c2 == 110:  # jun
-            return 6
-        if c1 == 117 and c2 == 108:  # jul
-            return 7
-        return -1
-    if c0 == 102 and c1 == 101 and c2 == 98:  # feb
-        return 2
-    if c0 == 109 and c1 == 97:  # mar / may
-        if c2 == 114:
-            return 3
-        if c2 == 121:
-            return 5
-        return -1
-    if c0 == 97:  # apr / aug
-        if c1 == 112 and c2 == 114:
-            return 4
-        if c1 == 117 and c2 == 103:
-            return 8
-        return -1
-    if c0 == 115 and c1 == 101 and c2 == 112:  # sep
-        return 9
-    if c0 == 111 and c1 == 99 and c2 == 116:  # oct
-        return 10
-    if c0 == 110 and c1 == 111 and c2 == 118:  # nov
-        return 11
-    if c0 == 100 and c1 == 101 and c2 == 99:  # dec
-        return 12
-    return -1
+    var w = _pack_ci3(b, pos)
+    var m = Int(
+        _MONTH_WORDS.eq(w)
+        .select(_MONTH_NUMS, SIMD[DType.uint32, 16](0))
+        .reduce_add()
+    )
+    return m if m != 0 else -1
 
 
 # =============================================================================
@@ -129,51 +170,47 @@ def parse_rfc3339_fast(
     var ptr = b.unsafe_ptr()
     var v = ptr.unsafe_load[width=16, alignment=1](0)
 
-    # Validate structural separators in the 19-byte prefix "YYYY-MM-DDTHH:MM:SS".
+    # Single-op 16-byte SIMD check for all 12 digits + '-', '-', ':'.
+    var d = v - _ISO16_LO
     var sep_dt = v[10]
-    var sep_ok = (
-        v[4] == 45  # '-'
-        and v[7] == 45  # '-'
-        and (sep_dt == 84 or sep_dt == 116 or sep_dt == 32)  # 'T' / 't' / ' '
-        and v[13] == 58  # ':'
-        and ptr[unsafe_offset=16] == 58  # ':'
-    )
-    if not sep_ok:
-        return (0, 0, 0, False)
-
-    # Parallel SIMD digit validation across all 12 digit lanes in v[0..16).
-    var d = v - SIMD[DType.uint8, 16](48)
-    var bad_vec = d.gt(9) & _ISO16_DIGIT_MASK
     var s0 = ptr[unsafe_offset=17] - 48
     var s1 = ptr[unsafe_offset=18] - 48
-    if bad_vec.reduce_or() or s0 > 9 or s1 > 9:
+    if (
+        d.gt(_ISO16_HI).reduce_or()
+        | ((sep_dt | 32) != 116 and sep_dt != 32)
+        | (ptr[unsafe_offset=16] != 58)
+        | (s0 > 9)
+        | (s1 > 9)
+    ):
         return (0, 0, 0, False)
 
-    var year = (
-        Int64(d[0]) * 1000 + Int64(d[1]) * 100 + Int64(d[2]) * 10 + Int64(d[3])
-    )
-    var month = Int(d[5]) * 10 + Int(d[6])
-    var day = Int(d[8]) * 10 + Int(d[9])
-    var hour = Int(d[11]) * 10 + Int(d[12])
-    var minute = Int(d[14]) * 10 + Int(d[15])
+    # Extract all 5 date/time fields via two 64-bit GPR bitcasts (zero pextrb).
+    var d64 = bitcast[DType.uint64, 2](d)
+    var lo64 = d64[0]
+    var hi64 = d64[1]
+    var yw = lo64 & 0xFFFFFFFF
+    var yp = ((yw & 0x00FF00FF) * 10) + ((yw >> 8) & 0x00FF00FF)
+    var year = Int64(((yp & 0xFFFF) * 100) + (yp >> 16))
+    var month = Int(((lo64 >> 40) & 0xFF) * 10 + ((lo64 >> 48) & 0xFF))
+    var day = Int((hi64 & 0xFF) * 10 + ((hi64 >> 8) & 0xFF))
+    var hour = Int(((hi64 >> 24) & 0xFF) * 10 + ((hi64 >> 32) & 0xFF))
+    var minute = Int(((hi64 >> 48) & 0xFF) * 10 + ((hi64 >> 56) & 0xFF))
     var sec = Int(s0) * 10 + Int(s1)
 
     if (
-        month < 1
-        or month > 12
-        or day < 1
-        or day > days_in_month(year, month)
-        or hour > 23
-        or minute > 59
-        or sec > 60
+        (UInt32(month - 1) > 11)
+        | (UInt32(day - 1) > 30)
+        | (UInt32(hour) > 23)
+        | (UInt32(minute) > 59)
+        | (UInt32(sec) > 60)
     ):
+        return (0, 0, 0, False)
+    if day > 28 and day > days_in_month(year, month):
         return (0, 0, 0, False)
 
     var is_leap_sec = sec == 60
     # Fast path for the most common 20-byte UTC form "YYYY-MM-DDTHH:MM:SSZ".
-    if n == 20 and (
-        ptr[unsafe_offset=19] == 90 or ptr[unsafe_offset=19] == 122
-    ):
+    if n == 20 and ((ptr[unsafe_offset=19] | 32) == 122):
         if is_leap_sec:
             if hour != 23 or minute != 59:
                 return (0, 0, 0, False)
@@ -186,21 +223,46 @@ def parse_rfc3339_fast(
     var pos = 19
     var nsecs: Int32 = 0
 
-    # Optional fractional seconds ".f" .. ".fffffffff".
+    # Optional fractional seconds ".f" .. ".fffffffff" (SWAR 8-digit fast path).
     if pos < n and ptr[unsafe_offset=pos] == 46:  # '.'
         pos += 1
         var frac_start = pos
-        var scale: Int32 = 100_000_000
-        while pos < n:
-            var c = ptr[unsafe_offset=pos] - 48
-            if c > 9:
-                break
-            if scale > 0:
-                nsecs += Int32(c) * scale
-                scale //= 10
-            pos += 1
+        if pos + 8 <= n:
+            var fv = ptr.unsafe_load[width=8, alignment=1](pos) - SIMD[
+                DType.uint8, 8
+            ](48)
+            if not fv.gt(9).reduce_or():
+                var w = bitcast[DType.uint64, 1](fv)
+                w = ((w & 0x00FF00FF00FF00FF) * 10) + (
+                    (w >> 8) & 0x00FF00FF00FF00FF
+                )
+                w = ((w & 0x0000FFFF0000FFFF) * 100) + (
+                    (w >> 16) & 0x0000FFFF0000FFFF
+                )
+                var f8 = Int32(((w & 0xFFFFFFFF) * 10000) + (w >> 32)) * 10
+                pos += 8
+                if pos < n:
+                    var d9 = ptr[unsafe_offset=pos] - 48
+                    if d9 <= 9:
+                        f8 += Int32(d9)
+                        pos += 1
+                        while pos < n and (ptr[unsafe_offset=pos] - 48) <= 9:
+                            pos += 1
+                nsecs = f8
         if pos == frac_start:
-            return (0, 0, 0, False)
+            var fval: Int32 = 0
+            var fcnt = 0
+            while pos < n:
+                var c = ptr[unsafe_offset=pos] - 48
+                if c > 9:
+                    break
+                if fcnt < 9:
+                    fval = fval * 10 + Int32(c)
+                    fcnt += 1
+                pos += 1
+            if fcnt == 0:
+                return (0, 0, 0, False)
+            nsecs = fval * _POW10_9[fcnt]
 
     # Timezone suffix: Z / z / ±HH:MM / ±HHMM (or omitted if not require_tz).
     var offset_secs: Int32 = 0
@@ -259,6 +321,7 @@ def parse_rfc3339_fast(
     return (total_secs, nsecs, offset_secs, True)
 
 
+@always_inline
 def parse_rfc3339_checked(
     s: StringSpan,
     require_tz: Bool,
@@ -268,7 +331,13 @@ def parse_rfc3339_checked(
     var res = parse_rfc3339_fast(s.as_bytes(), require_tz, allow_compact_offset)
     if res[3]:
         return (res[0], res[1], res[2])
+    return _rfc3339_error(s, require_tz)
 
+
+@no_inline
+def _rfc3339_error(
+    s: StringSpan, require_tz: Bool
+) raises -> Tuple[Int64, Int32, Int32]:
     var b = s.as_bytes()
     var n = len(b)
     if n < 19:
@@ -341,6 +410,24 @@ def _write_frac_precision[
     return pos + 10
 
 
+@no_inline
+def _write_extreme_year[
+    origin: MutOrigin
+](ptr: Pointer[UInt8, origin], year: Int64) -> Int:
+    var y = year
+    var pos = 0
+    if y < 0:
+        ptr[unsafe_offset=0] = 45  # '-'
+        pos = 1
+        y = -y
+    var ys = String(y)
+    var yb = ys.as_bytes()
+    for i in range(len(yb)):
+        ptr[unsafe_offset=pos] = yb[i]
+        pos += 1
+    return pos
+
+
 @always_inline
 def format_iso8601_buf[
     origin: MutOrigin
@@ -357,38 +444,47 @@ def format_iso8601_buf[
     Returns exact number of ASCII bytes written.
     """
     var local_secs = utc_secs + Int64(offset_secs)
-    var days = local_secs // _SECS_PER_DAY
-    var time_secs = local_secs - days * _SECS_PER_DAY
-    if time_secs < 0:
-        days -= 1
-        time_secs += _SECS_PER_DAY
+    var dt = split_epoch_secs(local_secs)
+    var days = dt[0]
+    var t = dt[1]
 
     var ymd = days_to_ymd(days)
     var year = ymd[0]
     var month = ymd[1]
     var day = ymd[2]
 
-    var t = Int(time_secs)
-    var hour = t // 3600
-    var rem = t - hour * 3600
-    var minute = rem // 60
-    var sec = rem - minute * 60
+    var hour = Int(t // 3600)
+    var rem = t - UInt32(hour) * 3600
+    var minute = Int(rem // 60)
+    var sec = Int(rem - UInt32(minute) * 60)
 
-    var pos = 0
-    if year >= 0 and year <= 9999:
+    # Constant-offset fast path for 4-digit years (0000..9999).
+    if UInt64(year) <= 9999:
         write_4digits(ptr, 0, Int(year))
-        pos = 4
-    else:
-        if year < 0:
-            ptr[unsafe_offset=0] = 45  # '-'
-            pos = 1
-            year = -year
-        var ys = String(year)
-        var yb = ys.as_bytes()
-        for i in range(len(yb)):
-            ptr[unsafe_offset=pos] = yb[i]
-            pos += 1
+        ptr[unsafe_offset=4] = 45  # '-'
+        write_2digits(ptr, 5, month)
+        ptr[unsafe_offset=7] = 45  # '-'
+        write_2digits(ptr, 8, day)
+        ptr[unsafe_offset=10] = 84  # 'T'
+        write_2digits(ptr, 11, hour)
+        ptr[unsafe_offset=13] = 58  # ':'
+        write_2digits(ptr, 14, minute)
+        ptr[unsafe_offset=16] = 58  # ':'
+        write_2digits(ptr, 17, sec)
+        if (
+            (precision == 0 or (precision < 0 and nsecs == 0))
+            and z_for_utc
+            and offset_secs == 0
+        ):
+            ptr[unsafe_offset=19] = 90  # 'Z'
+            return 20
+        var pos = _write_frac_precision(ptr, 19, nsecs, precision)
+        if z_for_utc and offset_secs == 0:
+            ptr[unsafe_offset=pos] = 90  # 'Z'
+            return pos + 1
+        return _write_iso_offset(ptr, pos, offset_secs)
 
+    var pos = _write_extreme_year(ptr, year)
     ptr[unsafe_offset=pos] = 45  # '-'
     write_2digits(ptr, pos + 1, month)
     ptr[unsafe_offset=pos + 3] = 45  # '-'
@@ -399,24 +495,28 @@ def format_iso8601_buf[
     write_2digits(ptr, pos + 10, minute)
     ptr[unsafe_offset=pos + 12] = 58  # ':'
     write_2digits(ptr, pos + 13, sec)
-    pos += 15
-
-    pos = _write_frac_precision(ptr, pos, nsecs, precision)
-
+    pos = _write_frac_precision(ptr, pos + 15, nsecs, precision)
     if z_for_utc and offset_secs == 0:
         ptr[unsafe_offset=pos] = 90  # 'Z'
         return pos + 1
+    return _write_iso_offset(ptr, pos, offset_secs)
 
+
+@always_inline
+def _write_iso_offset[
+    origin: MutOrigin
+](ptr: Pointer[UInt8, origin], pos: Int, offset_secs: Int32) -> Int:
     var off = Int(offset_secs)
     if off < 0:
         ptr[unsafe_offset=pos] = 45  # '-'
         off = -off
     else:
         ptr[unsafe_offset=pos] = 43  # '+'
-    var oh = off // 3600
-    var orem = off - oh * 3600
-    var om = orem // 60
-    var os = orem - om * 60
+    var u = UInt32(off)
+    var oh = Int(u // 3600)
+    var orem = u - UInt32(oh) * 3600
+    var om = Int(orem // 60)
+    var os = Int(orem - UInt32(om) * 60)
     write_2digits(ptr, pos + 1, oh)
     ptr[unsafe_offset=pos + 3] = 58  # ':'
     write_2digits(ptr, pos + 4, om)
@@ -438,34 +538,29 @@ def format_http_date_buf[
 ](utc_secs: Int64, ptr: Pointer[UInt8, origin]) -> Int:
     """Write fixed 29-byte IMF-fixdate `"Sun, 06 Nov 1994 08:49:37 GMT"` to `ptr`.
     """
-    var days = utc_secs // _SECS_PER_DAY
-    var time_secs = utc_secs - days * _SECS_PER_DAY
-    if time_secs < 0:
-        days -= 1
-        time_secs += _SECS_PER_DAY
+    var dt = split_epoch_secs(utc_secs)
+    var days = dt[0]
+    var t = dt[1]
 
     var ymd = days_to_ymd(days)
     var wd = weekday_from_days(days)
-    var wname = weekday_short_name(wd).as_bytes()
-    var mname = month_short_name(ymd[1]).as_bytes()
+    var wlut = _WDAY_COMMA_LUT.as_bytes().unsafe_ptr()
+    var mlut = _MON_SPACE_LUT.as_bytes().unsafe_ptr()
 
-    var t = Int(time_secs)
-    var h = t // 3600
-    var rem = t - h * 3600
-    var mi = rem // 60
-    var s = rem - mi * 60
+    var h = Int(t // 3600)
+    var rem = t - UInt32(h) * 3600
+    var mi = Int(rem // 60)
+    var s = Int(rem - UInt32(mi) * 60)
 
-    ptr[unsafe_offset=0] = wname[0]
-    ptr[unsafe_offset=1] = wname[1]
-    ptr[unsafe_offset=2] = wname[2]
-    ptr[unsafe_offset=3] = 44  # ','
+    ptr.unsafe_store[alignment=1](
+        0, wlut.unsafe_load[width=4, alignment=1]((wd - 1) * 4)
+    )
     ptr[unsafe_offset=4] = 32  # ' '
     write_2digits(ptr, 5, ymd[2])
     ptr[unsafe_offset=7] = 32  # ' '
-    ptr[unsafe_offset=8] = mname[0]
-    ptr[unsafe_offset=9] = mname[1]
-    ptr[unsafe_offset=10] = mname[2]
-    ptr[unsafe_offset=11] = 32  # ' '
+    ptr.unsafe_store[alignment=1](
+        8, mlut.unsafe_load[width=4, alignment=1]((ymd[1] - 1) * 4)
+    )
     write_4digits(ptr, 12, Int(ymd[0]))
     ptr[unsafe_offset=16] = 32  # ' '
     write_2digits(ptr, 17, h)
@@ -473,10 +568,9 @@ def format_http_date_buf[
     write_2digits(ptr, 20, mi)
     ptr[unsafe_offset=22] = 58  # ':'
     write_2digits(ptr, 23, s)
-    ptr[unsafe_offset=25] = 32  # ' '
-    ptr[unsafe_offset=26] = 71  # 'G'
-    ptr[unsafe_offset=27] = 77  # 'M'
-    ptr[unsafe_offset=28] = 84  # 'T'
+    ptr.unsafe_store[alignment=1](
+        25, SIMD[DType.uint8, 4](32, 71, 77, 84)  # " GMT"
+    )
     return 29
 
 
@@ -512,19 +606,12 @@ def _require_spaces(b: Span[UInt8, _], mut pos: Int) -> Bool:
     return pos > start
 
 
+@always_inline
 def _is_short_weekday(b: Span[UInt8, _], pos: Int) -> Bool:
     """Return True if `b[pos..pos+3]` is an English 3-letter weekday name."""
     if pos + 3 > len(b):
         return False
-    return (
-        _match_ci3(b, pos, 109, 111, 110)  # mon
-        or _match_ci3(b, pos, 116, 117, 101)  # tue
-        or _match_ci3(b, pos, 119, 101, 100)  # wed
-        or _match_ci3(b, pos, 116, 104, 117)  # thu
-        or _match_ci3(b, pos, 102, 114, 105)  # fri
-        or _match_ci3(b, pos, 115, 97, 116)  # sat
-        or _match_ci3(b, pos, 115, 117, 110)  # sun
-    )
+    return _WDAY_WORDS.eq(_pack_ci3(b, pos)).reduce_or()
 
 
 def _match_ci_word(
@@ -686,6 +773,7 @@ def _parse_rfc2822_tz(
     raise Error("tempo: unsupported timezone token in RFC 5322 / HTTP-date")
 
 
+@always_inline
 def parse_http_or_rfc2822(
     s: StringSpan, strict_http: Bool = False
 ) raises -> Tuple[Int64, Int32]:
@@ -695,63 +783,66 @@ def parse_http_or_rfc2822(
     """
     var b = s.as_bytes()
     var n = len(b)
-    var pos = 0
-    _skip_spaces(b, pos)
-    if pos >= n:
-        raise Error("tempo: empty HTTP-date / RFC 2822 string")
 
     # Fast path for canonical 29-byte IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT".
     if (
         n == 29
         and _is_short_weekday(b, 0)
-        and b[3] == 44
-        and b[4] == 32
-        and b[7] == 32
-        and b[11] == 32
-        and b[16] == 32
-        and b[19] == 58
-        and b[22] == 58
-        and b[25] == 32
-        and b[26] == 71
-        and b[27] == 77
-        and b[28] == 84
+        and b.unsafe_ptr()[unsafe_offset=3] == 44
+        and b.unsafe_ptr()[unsafe_offset=4] == 32
+        and b.unsafe_ptr()[unsafe_offset=7] == 32
+        and b.unsafe_ptr()[unsafe_offset=11] == 32
+        and b.unsafe_ptr()[unsafe_offset=28] == 84
     ):
-        var p_day = 5
-        var d_res = _read_int(b, p_day, 2)
+        var ptr = b.unsafe_ptr()
+        var dv = ptr.unsafe_load[width=16, alignment=1](12) - _IMF16_LO
+        var d0 = ptr[unsafe_offset=5] - 48
+        var d1 = ptr[unsafe_offset=6] - 48
         var mon = _parse_month_abbrev(b, 8)
-        var p_yr = 12
-        var y_res = _read_int(b, p_yr, 4)
-        var p_h = 17
-        var h_res = _read_int(b, p_h, 2)
-        var p_m = 20
-        var m_res = _read_int(b, p_m, 2)
-        var p_s = 23
-        var s_res = _read_int(b, p_s, 2)
         if (
-            d_res[1] == 2
+            not dv.gt(_IMF16_HI).reduce_or()
+            and d0 <= 9
+            and d1 <= 9
             and mon >= 1
-            and y_res[1] == 4
-            and h_res[1] == 2
-            and m_res[1] == 2
-            and s_res[1] == 2
         ):
-            var y = Int64(y_res[0])
-            var d = d_res[0]
-            var h = h_res[0]
-            var mi = m_res[0]
-            var sec = s_res[0]
+            var dv64 = bitcast[DType.uint64, 2](dv)
+            var lo64 = dv64[0]
+            var hi64 = dv64[1]
+            var yw = lo64 & 0xFFFFFFFF
+            var yp = ((yw & 0x00FF00FF) * 10) + ((yw >> 8) & 0x00FF00FF)
+            var y = Int64(((yp & 0xFFFF) * 100) + (yp >> 16))
+            var d = Int(d0) * 10 + Int(d1)
+            var h = Int(((lo64 >> 40) & 0xFF) * 10 + ((lo64 >> 48) & 0xFF))
+            var mi = Int((hi64 & 0xFF) * 10 + ((hi64 >> 8) & 0xFF))
+            var sec = Int(((hi64 >> 24) & 0xFF) * 10 + ((hi64 >> 32) & 0xFF))
             if (
-                d >= 1
-                and d <= days_in_month(y, mon)
-                and h <= 23
-                and mi <= 59
-                and (sec <= 59 or (sec == 60 and h == 23 and mi == 59))
+                (UInt32(d - 1) <= 30)
+                & (UInt32(h) <= 23)
+                & (UInt32(mi) <= 59)
+                & (UInt32(sec) <= 60)
             ):
-                var clamped = 59 if sec == 60 else sec
-                var total = ymd_to_days(y, mon, d) * _SECS_PER_DAY + Int64(
-                    h * 3600 + mi * 60 + clamped
-                )
-                return (total, 0)
+                if (d <= 28 or d <= days_in_month(y, mon)) and (
+                    sec <= 59 or (h == 23 and mi == 59)
+                ):
+                    var clamped = 59 if sec == 60 else sec
+                    var total = ymd_to_days(y, mon, d) * _SECS_PER_DAY + Int64(
+                        h * 3600 + mi * 60 + clamped
+                    )
+                    return (total, 0)
+
+    return _parse_http_or_rfc2822_slow(s, strict_http)
+
+
+@no_inline
+def _parse_http_or_rfc2822_slow(
+    s: StringSpan, strict_http: Bool = False
+) raises -> Tuple[Int64, Int32]:
+    var b = s.as_bytes()
+    var n = len(b)
+    var pos = 0
+    _skip_spaces(b, pos)
+    if pos >= n:
+        raise Error("tempo: empty HTTP-date / RFC 2822 string")
 
     # Optional weekday prefix: either comma-terminated ("Sun, " / "Sunday, ")
     # or whitespace-terminated asctime ("Sun Nov  6 08:49:37 1994").

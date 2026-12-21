@@ -274,6 +274,7 @@ struct Timestamp(
         return result
 
     @staticmethod
+    @always_inline
     def parse_http_date(s: StringSpan) raises -> Timestamp:
         """Parse an RFC 9110 §5.6.7 HTTP-date (IMF-fixdate, RFC 850, or asctime).
         """

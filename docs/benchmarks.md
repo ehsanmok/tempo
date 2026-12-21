@@ -20,31 +20,31 @@ python3 benchmark/bench_cpython.py
 
 | Operation | `tempo v1.0.0` | `tempo v0.2.3` | CPython | Speedup |
 |---|---:|---:|---:|---:|
-| `Timestamp.now()` | 22.4 ns | 23.4 ns | 249.6 ns | 11.1x vs CPython |
-| `Timestamp.now_coarse()` | 3.5 ns | n/a | 249.6 ns | 70.9x vs CPython |
-| `Instant.now()` | 22.5 ns | n/a | 56.0 ns | 2.5x vs CPython |
-| `parse_rfc3339` (UTC 20B, SIMD) | 10.7 ns | n/a | 107.2 ns | 10.0x vs CPython |
-| `parse_rfc3339` (frac + offset) | 23.1 ns | n/a | 136.4 ns | 5.9x vs CPython |
-| `parse_http_date` (RFC 9110) | 18.6 ns | n/a | 2,400.3 ns | 129.4x vs CPython |
-| `format_iso8601` (`String`, SSO) | 13.9 ns | 254.4 ns | 736.3 ns | 18.3x vs v0.2.3 · 53.1x vs CPython |
-| `to_iso8601_bytes` (0-alloc) | 10.9 ns | 254.4 ns | 736.3 ns | 23.4x vs v0.2.3 · 67.7x vs CPython |
-| `format_http_date` (`String`) | 47.9 ns | n/a | 1,480.8 ns | 30.9x vs CPython |
-| `to_http_date_bytes` (0-alloc) | 16.9 ns | n/a | 1,480.8 ns | 87.8x vs CPython |
-| `Duration.parse` (`"2h30m45s"`) | 15.8 ns | n/a | n/a | ~63M ops/s |
-| `String(Duration)` | 23.8 ns | n/a | n/a | ~42M ops/s |
-| `days_to_ymd` (Neri-Schneider EAF) | 2.4 ns | n/a | n/a | ~410M ops/s |
-| `ymd_to_days` (Neri-Schneider EAF) | 0.29 ns | n/a | n/a | ~3.4B ops/s |
-| `Duration.__add__` | 0.62 ns | 0.31 ns (sec-only) | 49.6 ns | 79.5x vs CPython |
-| `Timestamp.__add__` | 0.62 ns | 0.38 ns (sec-only) | 60.0 ns | 96.2x vs CPython |
-| `Timestamp.since` | 0.66 ns | 0.56 ns (sec-only) | 56.8 ns | 86.5x vs CPython |
-| `hash(Timestamp)` | 2.18 ns | n/a | 48.4 ns | 22.2x vs CPython |
-| `TimeZone.offset_at` (TZif 2026) | 15.9 ns | n/a | 51.8 ns | 3.3x vs CPython |
-| `TimeZone.offset_at` (POSIX 2050) | 32.0 ns | n/a | 61.8 ns | 1.9x vs CPython |
-| `ZonedDateTime.from_timestamp` | 26.0 ns | n/a | 277.4 ns | 10.7x vs CPython |
+| `Timestamp.now()` | 22.5 ns | 23.4 ns | 235.1 ns | 10.4x vs CPython |
+| `Timestamp.now_coarse()` | 3.7 ns | n/a | 235.1 ns | 63.0x vs CPython |
+| `Instant.now()` | 22.7 ns | n/a | 52.1 ns | 2.3x vs CPython |
+| `parse_rfc3339` (UTC 20B, SIMD) | 7.9 ns | n/a | 97.0 ns | 12.2x vs CPython |
+| `parse_rfc3339` (frac + offset) | 13.8 ns | n/a | 128.7 ns | 9.4x vs CPython |
+| `parse_http_date` (RFC 9110) | 10.9 ns | n/a | 2,294.1 ns | 210.8x vs CPython |
+| `format_iso8601` (`String`, SSO) | 11.7 ns | 254.4 ns | 706.1 ns | 21.8x vs v0.2.3 · 60.6x vs CPython |
+| `to_iso8601_bytes` (0-alloc) | 7.4 ns | 254.4 ns | 706.1 ns | 34.6x vs v0.2.3 · 96.0x vs CPython |
+| `format_http_date` (`String`) | 41.2 ns | n/a | 1,423.5 ns | 34.6x vs CPython |
+| `to_http_date_bytes` (0-alloc) | 5.7 ns | n/a | 1,423.5 ns | 249.3x vs CPython |
+| `Duration.parse` (`"2h30m45s"`) | 8.9 ns | n/a | n/a | ~112M ops/s |
+| `String(Duration)` | 10.8 ns | n/a | n/a | ~92M ops/s |
+| `days_to_ymd` (Neri-Schneider EAF) | 2.24 ns | n/a | n/a | ~447M ops/s |
+| `ymd_to_days` (Neri-Schneider EAF) | 0.28 ns | n/a | n/a | ~3.5B ops/s |
+| `Duration.__add__` | 0.61 ns | 0.31 ns (sec-only) | 47.2 ns | 78.0x vs CPython |
+| `Timestamp.__add__` | 0.61 ns | 0.38 ns (sec-only) | 57.8 ns | 95.5x vs CPython |
+| `Timestamp.since` | 0.64 ns | 0.56 ns (sec-only) | 54.8 ns | 86.0x vs CPython |
+| `hash(Timestamp)` | 2.12 ns | n/a | 48.0 ns | 22.6x vs CPython |
+| `TimeZone.offset_at` (TZif 2026) | 1.67 ns | n/a | 57.6 ns | 34.5x vs CPython |
+| `TimeZone.offset_at` (POSIX 2050) | 3.61 ns | n/a | 62.0 ns | 17.2x vs CPython |
+| `ZonedDateTime.from_timestamp` | 14.2 ns | n/a | 265.3 ns | 18.7x vs CPython |
 
 ## Where the gains come from
 
-1. SSO and 2-digit LUT formatting (18.3x faster than `v0.2.3`): `v0.2.3` built ISO 8601 strings through repeated `String` concatenations (254.4 ns). `v1.0.0` writes directly into a 20-byte `String(unsafe_uninit_length=20)` SSO buffer using a 200-byte `_DIGIT_PAIRS` table (13.9 ns) or a caller-owned `Array[UInt8, 40]` (10.9 ns).
-2. 16-byte SIMD RFC 3339 parsing (10.7 ns): a single unaligned 128-bit load validates all 12 date and time digits in parallel while checking leap years, month lengths, separators, and trailing bytes.
-3. `ArcPointer[TzifData]` sharing (6.3x faster zoned construction): moving `TimeZone`'s transition table behind `ArcPointer` reduced `ZonedDateTime.from_timestamp` from 164.5 ns to 26.0 ns.
-4. Coarse vDSO clock (3.5 ns): `Timestamp.now_coarse()` reads Linux's cached vDSO wall clock without an RDTSC calibration sequence.
+1. SSO, 2-digit LUT, and division-free formatting (21.8x to 34.6x faster than `v0.2.3`): `v0.2.3` built ISO 8601 strings through repeated `String` concatenations (254.4 ns). `v1.0.0` uses unsigned `split_epoch_secs` (eliminating signed `idiv`), 16-bit and 32-bit packed writes from a 200-byte `_DIGIT_PAIRS` table, and direct 20-byte SSO `String` (11.7 ns) or stack `Array[UInt8, 40]` (7.4 ns) output. Fixed 29-byte HTTP-date formatting writes 4-byte SIMD weekday/month chunks in 5.7 ns (249x faster than CPython).
+2. Unified 16-byte SIMD and SWAR parsing (7.9 ns UTC, 13.8 ns frac + offset, 10.9 ns HTTP-date): a single 128-bit range check `(v - LO) <= HI` validates all digits and fixed separators in parallel, SWAR 64-bit multiplies decode 8-digit fractional nanoseconds without per-digit division, and branchless SIMD tables match 3-letter weekday and month names in 211x less time than CPython.
+3. O(1) TZif direct buckets, cached POSIX TZ rules, and `ArcPointer[TzifData]` sharing (1.67 ns TZif, 3.61 ns POSIX 2050, 14.2 ns `ZonedDateTime.from_timestamp`): a 256-entry 97-day bucket table resolves 1970-2038 offsets in a single 32-byte SIMD load with zero `String` copies, a 64-year precomputed table resolves 2038-2101 POSIX DST rules in O(1), and `ArcPointer` sharing keeps `ZonedDateTime` construction allocation-free.
+4. Coarse vDSO clock (3.7 ns): `Timestamp.now_coarse()` reads Linux's cached vDSO wall clock without an RDTSC calibration sequence.

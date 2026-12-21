@@ -117,11 +117,9 @@ def string_from_bytes[
     origin: Origin
 ](ptr: Pointer[UInt8, origin], length: Int) -> String:
     """Copy `length` ASCII/UTF-8 bytes from `ptr` into a `String`."""
-    var s = String(unsafe_uninit_length=length)
-    var dst = s.unsafe_ptr_mut()
-    for i in range(length):
-        dst[unsafe_offset=i] = ptr[unsafe_offset=i]
-    return s^
+    return String(
+        StringSpan(unsafe_from_utf8=Span(unsafe_ptr=ptr, length=length))
+    )
 
 
 def get_env(name: StringSpan) -> Optional[String]:

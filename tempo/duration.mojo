@@ -22,6 +22,7 @@ print(fast.micros())    # 250000
 
 from std.collections import Array, Optional
 from std.hash import Hasher
+from tempo._calendar import write_2digits
 from tempo._platform import string_from_bytes
 
 comptime _NANOS_PER_SEC: Int32 = 1_000_000_000
@@ -32,6 +33,42 @@ comptime _SECS_PER_MINUTE: Int64 = 60
 comptime _SECS_PER_HOUR: Int64 = 3600
 comptime _SECS_PER_DAY: Int64 = 86400
 comptime _SECS_PER_WEEK: Int64 = 604800
+
+comptime _MAX_MAG_NS: Int128 = (
+    Int128(9_223_372_036_854_775_807) * Int128(1_000_000_000)
+    + Int128(1_000_000_000)
+)
+comptime _MAX_MAG_NS_DIV10: Int128 = _MAX_MAG_NS // 10
+comptime _UNIT_W_NS: Int128 = Int128(_SECS_PER_WEEK) * Int128(
+    _NANOS_PER_SEC_I64
+)
+comptime _UNIT_D_NS: Int128 = Int128(_SECS_PER_DAY) * Int128(_NANOS_PER_SEC_I64)
+comptime _UNIT_H_NS: Int128 = Int128(_SECS_PER_HOUR) * Int128(
+    _NANOS_PER_SEC_I64
+)
+comptime _UNIT_M_NS: Int128 = Int128(_SECS_PER_MINUTE) * Int128(
+    _NANOS_PER_SEC_I64
+)
+comptime _UNIT_S_NS: Int128 = Int128(_NANOS_PER_SEC_I64)
+comptime _MAX_W: Int128 = _MAX_MAG_NS // _UNIT_W_NS
+comptime _MAX_D: Int128 = _MAX_MAG_NS // _UNIT_D_NS
+comptime _MAX_H: Int128 = _MAX_MAG_NS // _UNIT_H_NS
+comptime _MAX_M: Int128 = _MAX_MAG_NS // _UNIT_M_NS
+comptime _MAX_S: Int128 = _MAX_MAG_NS // _UNIT_S_NS
+comptime _MAX_MS: Int128 = _MAX_MAG_NS // 1_000_000
+comptime _MAX_US: Int128 = _MAX_MAG_NS // 1_000
+
+
+@always_inline
+def _write_u2[
+    origin: MutOrigin
+](ptr: Pointer[UInt8, origin], pos: Int, val: Int) -> Int:
+    """Write unsigned integer in `[0, 99]` without temporary buffer."""
+    if val < 10:
+        ptr[unsafe_offset=pos] = UInt8(48 + val)
+        return pos + 1
+    write_2digits(ptr, pos, val)
+    return pos + 2
 
 
 @always_inline
@@ -241,6 +278,7 @@ struct Duration(
     # -------------------------------------------------------------------------
 
     @staticmethod
+    @always_inline
     def parse(s: StringSpan) raises -> Duration:
         """Parse a compact human-readable duration string.
 
@@ -249,6 +287,93 @@ struct Duration(
         `w` (weeks), `d` (days), `h` (hours), `m` (minutes), `s` (seconds),
         `ms` (milliseconds), `us` / `µs` (microseconds), `ns` (nanoseconds).
         Fractional decimal numbers are supported (e.g. `"1.5h"`, `"2m30.5s"`).
+        """
+        var b = s.as_bytes()
+        var n = len(b)
+        if n == 0:
+            return Duration._parse_duration_slow(s)
+
+        var ptr = b.unsafe_ptr()
+        var first = ptr[unsafe_offset=0]
+        var neg = first == 45
+        var i = 1 if (neg or first == 43) else 0
+
+        if i >= n or n > 18:
+            return Duration._parse_duration_slow(s)
+
+        # Fast Int64 path for compact strings (<= 18 bytes -> zero overflow checks
+        # needed inside loops; handles "2h30m45s", "500ms", "1d12h30m45s", etc.).
+        var fast_secs: Int64 = 0
+        var fast_ns: Int64 = 0
+        while i < n:
+            var d0 = ptr[unsafe_offset=i] - 48
+            if d0 > 9:
+                return Duration._parse_duration_slow(s)
+            var d_start = i
+            var val = Int64(d0)
+            i += 1
+            if i < n:
+                var d1 = ptr[unsafe_offset=i] - 48
+                if d1 <= 9:
+                    val = val * 10 + Int64(d1)
+                    i += 1
+                    while i < n:
+                        var d = ptr[unsafe_offset=i] - 48
+                        if d > 9:
+                            break
+                        val = val * 10 + Int64(d)
+                        i += 1
+            if i - d_start > 9 or i >= n:
+                return Duration._parse_duration_slow(s)
+            var u0 = ptr[unsafe_offset=i]
+            if u0 == 104:  # 'h'
+                fast_secs += val * 3600
+                i += 1
+            elif u0 == 109:  # 'm' or 'ms'
+                if i + 1 < n and ptr[unsafe_offset=i + 1] == 115:
+                    fast_ns += val * 1_000_000
+                    i += 2
+                else:
+                    fast_secs += val * 60
+                    i += 1
+            elif u0 == 115:  # 's'
+                fast_secs += val
+                i += 1
+            elif u0 == 100:  # 'd'
+                fast_secs += val * 86400
+                i += 1
+            elif u0 == 119:  # 'w'
+                fast_secs += val * 604800
+                i += 1
+            elif (
+                u0 == 117 and i + 1 < n and ptr[unsafe_offset=i + 1] == 115
+            ):  # 'us'
+                fast_ns += val * 1_000
+                i += 2
+            elif (
+                u0 == 110 and i + 1 < n and ptr[unsafe_offset=i + 1] == 115
+            ):  # 'ns'
+                fast_ns += val
+                i += 2
+            else:
+                return Duration._parse_duration_slow(s)
+
+        if fast_ns == 0:
+            if neg:
+                return Duration._from_normalized(-fast_secs, 0)
+            return Duration._from_normalized(fast_secs, 0)
+        var u_ns = UInt64(fast_ns)
+        var carry = Int64(u_ns // 1_000_000_000)
+        var rem_ns = Int32(u_ns - UInt64(carry) * 1_000_000_000)
+        var out = Duration._from_normalized(fast_secs + carry, rem_ns)
+        if neg:
+            return -out
+        return out
+
+    @staticmethod
+    @no_inline
+    def _parse_duration_slow(s: StringSpan) raises -> Duration:
+        """Exact `Int128` path for fractional durations, UTF-8 `µs`, overflow & errors.
         """
         var b = s.as_bytes()
         var n = len(b)
@@ -268,19 +393,16 @@ struct Duration(
 
         var total_ns: Int128 = 0
         var any_part = False
-        # Maximum magnitude representable in Duration (Int64.MAX secs + 999_999_999 ns)
-        # plus 1 second headroom for Int64.MIN (checked precisely in _from_total_nanos_checked).
-        comptime _MAX_MAG_NS: Int128 = (
-            Int128(9_223_372_036_854_775_807) * Int128(1_000_000_000)
-            + Int128(1_000_000_000)
-        )
 
         while i < n:
             var int_start = i
             var int_val: Int128 = 0
             while i < n and b[i] >= 48 and b[i] <= 57:
                 var digit = Int128(Int(b[i]) - 48)
-                if int_val > (_MAX_MAG_NS - digit) // 10:
+                if (
+                    int_val >= _MAX_MAG_NS_DIV10
+                    and int_val > (_MAX_MAG_NS - digit) // 10
+                ):
                     raise Error("tempo: duration overflow: " + String(s))
                 int_val = int_val * 10 + digit
                 i += 1
@@ -313,30 +435,36 @@ struct Duration(
                 raise Error("tempo: missing unit in duration: " + String(s))
 
             var unit_ns: Int128
+            var max_unit: Int128
             var c0 = b[i]
             if c0 == 119:  # 'w'
-                unit_ns = Int128(_SECS_PER_WEEK) * Int128(_NANOS_PER_SEC_I64)
+                unit_ns = _UNIT_W_NS
+                max_unit = _MAX_W
                 i += 1
             elif c0 == 100:  # 'd'
-                unit_ns = Int128(_SECS_PER_DAY) * Int128(_NANOS_PER_SEC_I64)
+                unit_ns = _UNIT_D_NS
+                max_unit = _MAX_D
                 i += 1
             elif c0 == 104:  # 'h'
-                unit_ns = Int128(_SECS_PER_HOUR) * Int128(_NANOS_PER_SEC_I64)
+                unit_ns = _UNIT_H_NS
+                max_unit = _MAX_H
                 i += 1
             elif c0 == 109:  # 'm' or 'ms'
                 if i + 1 < n and b[i + 1] == 115:  # 'ms'
                     unit_ns = 1_000_000
+                    max_unit = _MAX_MS
                     i += 2
                 else:
-                    unit_ns = Int128(_SECS_PER_MINUTE) * Int128(
-                        _NANOS_PER_SEC_I64
-                    )
+                    unit_ns = _UNIT_M_NS
+                    max_unit = _MAX_M
                     i += 1
             elif c0 == 115:  # 's'
-                unit_ns = Int128(_NANOS_PER_SEC_I64)
+                unit_ns = _UNIT_S_NS
+                max_unit = _MAX_S
                 i += 1
             elif c0 == 117 and i + 1 < n and b[i + 1] == 115:  # 'us'
                 unit_ns = 1_000
+                max_unit = _MAX_US
                 i += 2
             elif (
                 c0 == 0xC2
@@ -345,14 +473,16 @@ struct Duration(
                 and b[i + 2] == 115
             ):  # UTF-8 'µs'
                 unit_ns = 1_000
+                max_unit = _MAX_US
                 i += 3
             elif c0 == 110 and i + 1 < n and b[i + 1] == 115:  # 'ns'
                 unit_ns = 1
+                max_unit = _MAX_MAG_NS
                 i += 2
             else:
                 raise Error("tempo: unknown duration unit in: " + String(s))
 
-            if int_val > _MAX_MAG_NS // unit_ns:
+            if int_val > max_unit:
                 raise Error("tempo: duration overflow: " + String(s))
             var part_ns = int_val * unit_ns
             if has_frac:
@@ -813,6 +943,7 @@ struct Duration(
     # Formatting
     # -------------------------------------------------------------------------
 
+    @always_inline
     def format_into[
         origin: MutOrigin
     ](self, mut buf: Span[UInt8, origin]) -> Int:
@@ -857,30 +988,90 @@ struct Duration(
             ptr[unsafe_offset=pos + 1] = 115  # 's'
             return pos + 2
 
+        if total_secs < 86400:
+            var rem32 = UInt32(total_secs)
+            var h = rem32 // 3600
+            rem32 = rem32 - h * 3600
+            var m = rem32 // 60
+            var s = rem32 - m * 60
+            if h > 0:
+                pos = _write_u2(ptr, pos, Int(h))
+                ptr[unsafe_offset=pos] = 104  # 'h'
+                pos += 1
+            if m > 0 or h > 0:
+                pos = _write_u2(ptr, pos, Int(m))
+                ptr[unsafe_offset=pos] = 109  # 'm'
+                pos += 1
+            pos = _write_u2(ptr, pos, Int(s))
+            if ns > 0:
+                pos = _write_frac_trimmed(ptr, pos, ns)
+            ptr[unsafe_offset=pos] = 115  # 's'
+            return pos + 1
+
         var d = total_secs // 86400
-        var rem = total_secs - d * 86400
+        var rem = UInt32(total_secs - d * 86400)
         var h = rem // 3600
         rem = rem - h * 3600
         var m = rem // 60
         var s = rem - m * 60
 
-        if d > 0:
-            pos = _write_uint(ptr, pos, d)
-            ptr[unsafe_offset=pos] = 100  # 'd'
-            pos += 1
-        if h > 0 or d > 0:
-            pos = _write_uint(ptr, pos, h)
-            ptr[unsafe_offset=pos] = 104  # 'h'
-            pos += 1
-        if m > 0 or h > 0 or d > 0:
-            pos = _write_uint(ptr, pos, m)
-            ptr[unsafe_offset=pos] = 109  # 'm'
-            pos += 1
-        pos = _write_uint(ptr, pos, s)
+        pos = _write_uint(ptr, pos, d)
+        ptr[unsafe_offset=pos] = 100  # 'd'
+        pos += 1
+        pos = _write_u2(ptr, pos, Int(h))
+        ptr[unsafe_offset=pos] = 104  # 'h'
+        pos += 1
+        pos = _write_u2(ptr, pos, Int(m))
+        ptr[unsafe_offset=pos] = 109  # 'm'
+        pos += 1
+        pos = _write_u2(ptr, pos, Int(s))
         if ns > 0:
             pos = _write_frac_trimmed(ptr, pos, ns)
         ptr[unsafe_offset=pos] = 115  # 's'
         return pos + 1
+
+    @always_inline
+    def __str__(self) -> String:
+        """Format directly into an inline SSO `String` with zero heap allocs for <= 23B.
+        """
+        if self._secs >= 0 and self._secs < 86400 and self._nsecs == 0:
+            var rem32 = UInt32(self._secs)
+            var h = Int(rem32 // 3600)
+            rem32 = rem32 - UInt32(h) * 3600
+            var m = Int(rem32 // 60)
+            var s = Int(rem32 - UInt32(m) * 60)
+            var total_len = (2 if s >= 10 else 1) + 1
+            if h > 0:
+                total_len += (
+                    (2 if h >= 10 else 1) + 1 + (2 if m >= 10 else 1) + 1
+                )
+            elif m > 0:
+                total_len += (2 if m >= 10 else 1) + 1
+            var out = String(unsafe_uninit_length=total_len)
+            var ptr = out.unsafe_ptr_mut()
+            var pos = 0
+            if h > 0:
+                pos = _write_u2(ptr, pos, h)
+                ptr[unsafe_offset=pos] = 104  # 'h'
+                pos += 1
+                pos = _write_u2(ptr, pos, m)
+                ptr[unsafe_offset=pos] = 109  # 'm'
+                pos += 1
+            elif m > 0:
+                pos = _write_u2(ptr, pos, m)
+                ptr[unsafe_offset=pos] = 109  # 'm'
+                pos += 1
+            pos = _write_u2(ptr, pos, s)
+            ptr[unsafe_offset=pos] = 115  # 's'
+            return out^
+        return self._str_slow()
+
+    @no_inline
+    def _str_slow(self) -> String:
+        var buf = Array[UInt8, 64](uninitialized=True)
+        var span = Span(buf)
+        var n = self.format_into(span)
+        return string_from_bytes(buf.unsafe_ptr(), n)
 
     def write_to[W: Writer](self, mut writer: W):
         """Write a compact human-readable representation with zero heap allocations.
@@ -951,10 +1142,3 @@ struct Duration(
                 pos += 1
 
         return string_from_bytes(ptr, pos)
-
-    def __str__(self) -> String:
-        """Return the compact human-readable string representation."""
-        var buf = Array[UInt8, 64](uninitialized=True)
-        var span = Span(buf)
-        var n = self.format_into(span)
-        return string_from_bytes(buf.unsafe_ptr(), n)

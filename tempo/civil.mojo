@@ -16,6 +16,7 @@ from tempo._calendar import (
     from_iso_week_date,
     is_leap_year,
     iso_week_date,
+    split_epoch_secs,
     weekday_from_days,
     weekday_full_name,
     weekday_short_name,
@@ -953,18 +954,16 @@ struct DateTime(
     def from_epoch_secs_nsecs(secs: Int64, nsecs: Int32 = 0) -> DateTime:
         """Decompose signed seconds + nanoseconds since `1970-01-01T00:00:00`.
         """
-        var days = secs // _SECS_PER_DAY
-        var rem = secs - days * _SECS_PER_DAY
-        if rem < 0:
-            days -= 1
-            rem += _SECS_PER_DAY
-        var h = Int(rem // 3600)
-        var r2 = Int(rem) - h * 3600
+        var dt = split_epoch_secs(secs)
+        var days = dt[0]
+        var t = dt[1]
+        var h = t // 3600
+        var r2 = t - h * 3600
         var m = r2 // 60
         var s = r2 - m * 60
         return DateTime(
             Date.from_days_since_epoch(days),
-            Time._unchecked(h, m, s, Int(nsecs)),
+            Time._unchecked(Int(h), Int(m), Int(s), Int(nsecs)),
         )
 
     @always_inline

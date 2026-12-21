@@ -48,16 +48,16 @@ For negative values (such as `Duration.from_millis(-1_500)` or pre-1970 `Timesta
 
 ![SIMD RFC 3339 parse and zero-alloc format pipeline](diagrams/simd-codec-pipeline.excalidraw.svg)
 
-Parsing (10.7 ns) loads the first 16 bytes of `"YYYY-MM-DDTHH:MM:SS..."` in a single unaligned `SIMD[DType.uint8, 16]` load, checks separators (`-`, `T`/`t`/` `, `:`), validates all 12 digit lanes in parallel via `(v - 48).gt(9) & _ISO16_DIGIT_MASK`, checks leap-year month lengths and RFC 3339 section 5.6 leap seconds, and takes a direct fast path for 20-byte UTC (`Z`/`z`) strings.
+Parsing (7.9 ns UTC / 13.8 ns frac + offset) loads the first 16 bytes of `"YYYY-MM-DDTHH:MM:SS..."` in a single unaligned `SIMD[DType.uint8, 16]` load, validates all 12 digit lanes and fixed separators (`-`, `-`, `:`) in one unsigned range check `(v - _ISO16_LO) <= _ISO16_HI`, decodes 8-digit fractional nanoseconds via SWAR 64-bit multiplies, checks leap-year month lengths and RFC 3339 section 5.6 leap seconds, and takes a direct fast path for 20-byte UTC (`Z`/`z`) strings.
 
-Formatting (10.9 ns bytes / 13.9 ns SSO `String`) writes 2-digit pairs directly from a 200-byte compile-time `_DIGIT_PAIRS` lookup table, avoiding per-digit divisions. For whole-second UTC timestamps, `format_iso8601()` writes a 20-byte `String(unsafe_uninit_length=20)` straight into Mojo's inline Small String Optimization buffer with zero heap allocation.
+Formatting (7.4 ns ISO bytes / 11.7 ns SSO `String` / 5.7 ns HTTP-date bytes) uses unsigned `split_epoch_secs` (zero signed `idiv`) and writes 16-bit 2-digit pairs from a 200-byte compile-time `_DIGIT_PAIRS` lookup table plus 4-byte SIMD weekday and month chunks. For whole-second UTC timestamps, `format_iso8601()` writes a 20-byte `String(unsafe_uninit_length=20)` straight into Mojo's inline Small String Optimization buffer with zero heap allocation.
 
 ## Pure-Mojo RFC 8536 TZif and POSIX TZ engine
 
 `tzif.mojo` parses both TZif v1 (32-bit transitions) and v2/v3 (64-bit transitions plus a trailing newline-delimited POSIX TZ footer):
 
-1. Historical and current transitions are resolved via O(log N) binary search over strictly ascending `Int64` Unix seconds (15.9 ns for `America/New_York`).
-2. Timestamps past the final precomputed transition (for example year 2050+) fall through to the parsed `PosixTzRule` (`Mm.w.d`, `Jn`, `n`, `<quoted>` abbreviations, northern and southern hemisphere DST) in 32.0 ns.
+1. Transitions across 1970-2038 are indexed by a 256-entry 97-day direct bucket table (`SIMD[DType.int64, 4]`), resolving `offset_at` in O(1) without `String` copies (1.67 ns for `America/New_York`), with exact O(log N) binary search fallback for historical pre-1970 or multi-transition buckets.
+2. Timestamps past the final precomputed transition (for example year 2050) hit a precomputed 64-year POSIX TZ table covering 2038-2101 in 3.61 ns, falling back to full O(1) `PosixTzRule` evaluation (`Mm.w.d`, `Jn`, `n`, `<quoted>` abbreviations, northern and southern hemisphere DST) for distant centuries.
 3. `TimeZone` wraps `TzifData` in `Optional[ArcPointer[TzifData]]`, keeping `TimeZone.utc()` and `TimeZone.fixed()` allocation-free and making `TimeZone` copies into `ZonedDateTime` O(1).
 
 See [Formal Verification](formal-verification.md) for how each module above is anchored to its Lean 4 specification and differential oracle.

@@ -132,9 +132,8 @@ def write_2digits[
 ](ptr: Pointer[UInt8, origin], offset: Int, val: Int):
     """Write a two-digit zero-padded integer `[0, 99]` at `ptr[offset..+2]`."""
     var lut = _DIGIT_PAIRS.as_bytes().unsafe_ptr()
-    var idx = val * 2
-    ptr[unsafe_offset=offset] = lut[unsafe_offset=idx]
-    ptr[unsafe_offset=offset + 1] = lut[unsafe_offset=idx + 1]
+    var pair = lut.unsafe_load[width=2, alignment=1](val * 2)
+    ptr.unsafe_store[alignment=1](offset, pair)
 
 
 @always_inline
@@ -143,15 +142,14 @@ def write_4digits[
 ](ptr: Pointer[UInt8, origin], offset: Int, val: Int):
     """Write a four-digit zero-padded integer `[0, 9999]` at `ptr[offset..+4]`.
     """
-    var hi = val // 100
-    var lo = val - hi * 100
+    var v = UInt32(val)
+    var hi = Int((v * 5243) >> 19)
+    var lo = Int(v) - hi * 100
     var lut = _DIGIT_PAIRS.as_bytes().unsafe_ptr()
-    var hi_idx = hi * 2
-    var lo_idx = lo * 2
-    ptr[unsafe_offset=offset] = lut[unsafe_offset=hi_idx]
-    ptr[unsafe_offset=offset + 1] = lut[unsafe_offset=hi_idx + 1]
-    ptr[unsafe_offset=offset + 2] = lut[unsafe_offset=lo_idx]
-    ptr[unsafe_offset=offset + 3] = lut[unsafe_offset=lo_idx + 1]
+    var p_hi = lut.unsafe_load[width=2, alignment=1](hi * 2)
+    var p_lo = lut.unsafe_load[width=2, alignment=1](lo * 2)
+    ptr.unsafe_store[alignment=1](offset, p_hi)
+    ptr.unsafe_store[alignment=1](offset + 2, p_lo)
 
 
 @always_inline
@@ -177,6 +175,37 @@ def days_in_month(year: Int64, month: Int) -> Int:
 
 
 @always_inline
+def split_epoch_secs(secs: Int64) -> Tuple[Int64, UInt32]:
+    """Floor-divide signed epoch seconds by 86400 using division-free unsigned math.
+
+    Returns `(days, time_of_day_secs)` with `0 <= time_of_day_secs < 86400`.
+    Exact across the full `Int64` domain, including `Int64.MIN`.
+    """
+    if secs >= 0:
+        var u = UInt64(secs)
+        var d = u // 86400
+        return (Int64(d), UInt32(u - d * 86400))
+    var u = UInt64(0) - UInt64(secs) - 1
+    var d = u // 86400
+    var r = UInt32(u - d * 86400)
+    return (-Int64(d) - 1, 86399 - r)
+
+
+@always_inline
+def days_to_year(days: Int64) -> Int64:
+    """Extract only the proleptic Gregorian year from signed Unix `days`."""
+    var u = UInt64(days + _DAYS_0000_03_01_TO_EPOCH + _SHIFT_DAYS)
+    var num = 4 * u + 3
+    var c = num // 146097
+    var r1 = UInt32(num - c * 146097)
+    var n2 = r1 | 3
+    var y2 = n2 // 1461
+    var doy = (n2 - y2 * 1461) >> 2
+    var jan_feb: UInt64 = 1 if doy >= 306 else 0
+    return Int64(100 * c + UInt64(y2) + jan_feb) - _SHIFT_YEARS
+
+
+@always_inline
 def days_to_ymd(days: Int64) -> Tuple[Int64, Int, Int]:
     """Convert signed days since `1970-01-01` to Gregorian `(year, month, day)`.
 
@@ -187,9 +216,9 @@ def days_to_ymd(days: Int64) -> Tuple[Int64, Int, Int]:
     # Century and day within century.
     var n1 = 4 * u + 3
     var c = n1 // 146097
-    var r1 = n1 - c * 146097
+    var r1 = UInt32(n1 - c * 146097)
 
-    # Year within century and March-based day-of-year (0..365).
+    # Year within century and March-based day-of-year (0..365) in 32-bit math.
     var n2 = r1 | 3
     var y2 = n2 // 1461
     var doy = (n2 - y2 * 1461) >> 2
@@ -200,8 +229,8 @@ def days_to_ymd(days: Int64) -> Tuple[Int64, Int, Int]:
     var d = (n3 & 65535) // 2141 + 1
 
     # Branchless adjustment for January (13) and February (14).
-    var j = UInt64(doy >= 306)
-    var y = Int64(100 * c + y2 + j) - _SHIFT_YEARS
+    var j = UInt32(doy >= 306)
+    var y = Int64(100 * c + UInt64(y2 + j)) - _SHIFT_YEARS
     var m = Int(m_mar - 12 * j)
     return (y, m, Int(d))
 
@@ -235,8 +264,11 @@ def day_of_year(year: Int64, month: Int, day: Int) -> Int:
 def weekday_from_days(days: Int64) -> Int:
     """Return ISO weekday in `[1, 7]` (Monday=1 .. Sunday=7) from epoch days.
 
-    `1970-01-01` (days=0) was a Thursday (4).
+    `1970-01-01` (days=0) was a Thursday (4). `_SHIFT_DAYS` is an exact
+    multiple of 7 (`146097 = 7 * 20871`), enabling unsigned `% 7` without `idiv`.
     """
+    if days >= -_SHIFT_DAYS:
+        return Int(UInt64(days + (_SHIFT_DAYS + 3)) % 7) + 1
     var r = (days + 3) % 7
     if r < 0:
         r += 7

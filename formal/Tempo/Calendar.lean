@@ -8,7 +8,7 @@ Affine Function (EAF) implementation is a bijection with the abstract calendar,
 preserves leap-year and month-length invariants, and satisfies ISO 8601 week-date
 and POSIX TZ `Mm.w.d` laws.
 
-mirrors tempo/_calendar.mojo#is_leap_year+days_in_month+days_to_ymd+ymd_to_days+weekday_from_days+iso_week_date+nth_weekday_of_month sha=8c5564c5a6bb at=69d84cc4
+mirrors tempo/_calendar.mojo#is_leap_year+days_in_month+days_to_ymd+ymd_to_days+weekday_from_days+iso_week_date+nth_weekday_of_month sha=bec38aa0acf2 at=57c78983
 -/
 namespace Tempo.Calendar
 

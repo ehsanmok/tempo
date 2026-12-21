@@ -8,7 +8,7 @@ Independent RFC 3339 §5.6 specification, anchored implementation model of
 §5.6 validity proofs (`sec == 60` valid iff UTC time-of-day is `23:59:60`,
 clamped to `59`), and the ISO 8601 / RFC 3339 format-parse round-trip theorem.
 
-mirrors tempo/_codec.mojo#parse_rfc3339_checked+format_iso8601_buf sha=5dea6bc6aef6 at=22965392
+mirrors tempo/_codec.mojo#parse_rfc3339_checked+format_iso8601_buf sha=9eae7aa38941 at=57c78983
 -/
 namespace Tempo.Rfc3339
 

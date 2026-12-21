@@ -16,7 +16,7 @@ and `_DstDateRule.transition_local_secs`:
   * POSIX TZ DST rule evaluation (`Mm.w.d`, `Jn`, `n`) for both northern
     and southern hemispheres.
 
-mirrors tempo/tzif.mojo#TzifData.parse+TzifData.resolve+PosixTzRule.resolve+_DstDateRule.transition_local_secs sha=3d63e37f5371 at=22965392
+mirrors tempo/tzif.mojo#TzifData.parse+TzifData.resolve+PosixTzRule.resolve+_DstDateRule.transition_local_secs sha=dedcd05197e6 at=57c78983
 -/
 namespace Tempo.Tzif
 

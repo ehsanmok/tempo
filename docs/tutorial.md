@@ -229,11 +229,11 @@ def parse_and_format_hot(raw: StringSpan) -> Bool:
 
     var ts = maybe.value()
 
-    # 10.9 ns stack-only ISO 8601 bytes (Tuple[Array[UInt8, 40], Int])
+    # 7.4 ns stack-only ISO 8601 bytes (Tuple[Array[UInt8, 40], Int])
     var iso_buf = ts.to_iso8601_bytes()
     var iso_len = iso_buf[1]
 
-    # 16.9 ns fixed 29-byte RFC 9110 IMF-fixdate (Array[UInt8, 29])
+    # 5.7 ns fixed 29-byte RFC 9110 IMF-fixdate (Array[UInt8, 29])
     var http_buf = ts.to_http_date_bytes()
 
     # Or write straight into a caller-owned Span[UInt8] (len >= 40)

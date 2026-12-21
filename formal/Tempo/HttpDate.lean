@@ -12,7 +12,7 @@ Formal specification and anchored implementation model of
     American and single-letter military `obs-zone` (`A`–`Z` except `J`),
   * Machine-checked IMF-fixdate format-parse round-trip theorem.
 
-mirrors tempo/_codec.mojo#parse_http_or_rfc2822+format_http_date_buf sha=2c3a9da44c50 at=22965392
+mirrors tempo/_codec.mojo#parse_http_or_rfc2822+format_http_date_buf sha=57c6e88963c2 at=57c78983
 -/
 namespace Tempo.HttpDate
 

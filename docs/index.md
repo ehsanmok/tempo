@@ -9,7 +9,7 @@ summary: Zero-dependency date, time, duration, monotonic clock, and IANA timezon
 
 `tempo` is a zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo. Its core value types (`Timestamp`, `Duration`, `Instant`) are normalized 16-byte nanosecond structs backed directly by POSIX `libc` syscalls, with no external C libraries, no Python fallback, and no global mutable state.
 
-On an x86_64 Linux host running Mojo 1.3, `tempo v1.0.0` formats ISO 8601 UTC strings in 13.9 ns (10.9 ns for stack bytes, 23.4x faster than `v0.2.3` and 67.7x faster than CPython), parses strict RFC 3339 strings with a 16-byte SIMD pass in 10.7 ns, reads the coarse Linux vDSO clock in 3.5 ns, and resolves IANA `America/New_York` transitions into a `ZonedDateTime` in 26.0 ns.
+On an x86_64 Linux host running Mojo 1.3, `tempo v1.0.0` formats ISO 8601 UTC strings in 11.7 ns (7.4 ns for stack bytes, 34.6x faster than `v0.2.3` and 96.0x faster than CPython), formats RFC 9110 HTTP-date bytes in 5.7 ns (249x faster than CPython), parses strict RFC 3339 strings with a 16-byte SIMD pass in 7.9 ns, reads the coarse Linux vDSO clock in 3.7 ns, resolves `America/New_York` TZif offsets in 1.67 ns, and projects instants into a `ZonedDateTime` in 14.2 ns.
 
 Every calendar conversion, duration normalization rule, RFC parser, TZif validator, and DST disambiguation policy is formally verified in Lean 4 (34 zero-`sorry` theorems, 3,363 Lean-vs-Mojo differential oracle cases with 0 mismatches, and 25/25 mutants killed).
 

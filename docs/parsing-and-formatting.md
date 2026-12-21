@@ -19,7 +19,7 @@ summary: 16-byte SIMD RFC 3339 parsing, strict vs. ISO 8601 offsets, zero-alloca
 ```mojo
 from tempo import Timestamp
 
-# Strict RFC 3339 (10.7 ns for 20-byte UTC, 23.1 ns with nanos and offset)
+# Strict RFC 3339 (7.9 ns for 20-byte UTC, 13.8 ns with nanos and offset)
 var a = Timestamp.parse_rfc3339("2026-04-06T14:30:00Z")
 var b = Timestamp.parse_rfc3339("2026-04-06T20:00:00.123456789+05:30")
 var c = Timestamp.parse_rfc3339("2026-04-06 14:30:00z")
@@ -40,9 +40,9 @@ comptime EPOCH_2026 = Timestamp.parse_comptime["2026-01-01T00:00:00Z"]()
 
 ### Precision control and zero-allocation formatting
 
-- `ts.format_iso8601()` formats whole seconds as 20 bytes (`2026-04-06T14:30:00Z`), fitting inside Mojo's 23-byte inline SSO `String` with zero heap allocation in 13.9 ns. Sub-second values use 3-, 6-, or 9-digit fractional groups (`.500`, `.123456`, `.123456789`).
+- `ts.format_iso8601()` formats whole seconds as 20 bytes (`2026-04-06T14:30:00Z`), fitting inside Mojo's 23-byte inline SSO `String` with zero heap allocation in 11.7 ns. Sub-second values use 3-, 6-, or 9-digit fractional groups (`.500`, `.123456`, `.123456789`).
 - Pass `precision=0`, `3`, `6`, or `9` to force a fixed number of fractional digits.
-- Call `ts.to_iso8601_bytes()` (10.9 ns) or `ts.format_iso8601_into(buf)` to write raw bytes directly into a stack array or caller-owned `Span[UInt8]` (`len >= 40`) without constructing a `String`.
+- Call `ts.to_iso8601_bytes()` (7.4 ns) or `ts.format_iso8601_into(buf)` to write raw bytes directly into a stack array or caller-owned `Span[UInt8]` (`len >= 40`) without constructing a `String`.
 
 ```mojo
 var ts = Timestamp.from_utc(2026, 4, 6, 14, 30, 0, 123_000_000)
@@ -55,7 +55,7 @@ var nbytes = res[1]
 
 ## HTTP-date (RFC 9110) and RFC 5322 email dates
 
-`parse_http_date` and `try_parse_http_date` enforce strict RFC 9110 section 5.6.7 across all three HTTP-date grammars (IMF-fixdate, obsolete RFC 850, and ANSI C `asctime()`). Strict HTTP mode requires valid English weekday names (`Mon` through `Sun` or `Monday` through `Sunday`), mandatory space or `-` field separators, mandatory seconds, and literal `GMT` (rejecting numeric offsets, US abbreviations, and comments). It parses canonical IMF-fixdate strings in 18.6 ns (129x faster than CPython's `email.utils.parsedate_to_datetime`).
+`parse_http_date` and `try_parse_http_date` enforce strict RFC 9110 section 5.6.7 across all three HTTP-date grammars (IMF-fixdate, obsolete RFC 850, and ANSI C `asctime()`). Strict HTTP mode requires valid English weekday names (`Mon` through `Sun` or `Monday` through `Sunday`), mandatory space or `-` field separators, mandatory seconds, and literal `GMT` (rejecting numeric offsets, US abbreviations, and comments). It parses canonical IMF-fixdate strings in 10.9 ns (211x faster than CPython's `email.utils.parsedate_to_datetime`).
 
 `parse_rfc2822` implements RFC 5322 section 3.3 and section 4.3: numeric `±HHMM` offsets, optional seconds (`HH:MM`), nested trailing `(comments)`, obsolete North American zone names (`UT`, `GMT`, `EST`, `EDT`, `CST`, `CDT`, `MST`, `MDT`, `PST`, `PDT`), and single-letter military `obs-zone` (`A` through `I` and `K` through `Z` mapped to UTC `0`, rejecting `'J'`).
 

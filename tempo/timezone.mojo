@@ -313,8 +313,11 @@ struct TimeZone(Copyable, Equatable, Movable, Writable):
             return Offset.utc()
         if self._kind == 1:
             return Offset._unchecked(self._fixed_offset)
-        return self._tzif.value()[].resolve(ts.unix_secs()).offset
+        return Offset._unchecked(
+            self._tzif.value()[].resolve_offset(ts.unix_secs())
+        )
 
+    @always_inline
     def info_at(self, ts: Timestamp) -> TzOffsetInfo:
         """Return `(offset, is_dst, abbrev)` active at UTC instant `ts`."""
         if self._kind == 0:
@@ -480,6 +483,7 @@ struct ZonedDateTime(
     var _is_dst: Bool
     var _abbrev: String
 
+    @always_inline
     def __init__(
         out self,
         timestamp: Timestamp,
@@ -497,6 +501,7 @@ struct ZonedDateTime(
         self._abbrev = abbrev
 
     @staticmethod
+    @always_inline
     def from_timestamp(ts: Timestamp, tz: TimeZone) -> ZonedDateTime:
         """Project a UTC `Timestamp` into `tz`."""
         var info = tz.info_at(ts)
