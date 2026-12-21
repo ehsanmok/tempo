@@ -5,7 +5,7 @@ order: 1
 summary: Install tempo from mojo-forge and start working with UTC timestamps, durations, civil dates, monotonic clocks, and IANA timezones.
 ---
 
-# Getting Started
+# Getting started
 
 ## Install
 
@@ -29,7 +29,7 @@ tempo = ">=1.0.0,<2.0.0"
 pixi install
 ```
 
-To track `main` directly from git (requires `preview = ["pixi-build"]` under `[workspace]`):
+To track `main` directly from git, enable `preview = ["pixi-build"]` under `[workspace]` and use a git dependency:
 
 ```toml
 [dependencies]
@@ -38,7 +38,7 @@ tempo = { git = "https://github.com/ehsanmok/tempo.git", branch = "main" }
 
 ## Five-minute tour
 
-Everything in the public API is re-exported from the top-level `tempo` package:
+Public types and functions are re-exported from the top-level `tempo` package:
 
 ```mojo
 from tempo import (
@@ -55,7 +55,7 @@ from tempo import (
 
 
 def main() raises:
-    # 1. Nanosecond UTC wall clock + zero-alloc ISO 8601 & HTTP-date formatting
+    # 1. Nanosecond UTC wall clock and zero-alloc ISO 8601 / HTTP-date formatting
     var now = Timestamp.now()
     print("UTC ISO 8601:", now.format_iso8601())
     print("HTTP-date:   ", now.format_http_date())
@@ -69,7 +69,7 @@ def main() raises:
     var timeout = Duration.parse("2m30s500ms")
     print("Timeout:     ", timeout, "| ISO:", timeout.format_iso8601())
 
-    # 4. Monotonic stopwatch (immune to NTP jumps)
+    # 4. Monotonic stopwatch (unaffected by NTP adjustments)
     var t0 = Instant.now()
     sleep(Duration.from_millis(10))
     print("Elapsed:     ", t0.elapsed())
@@ -82,9 +82,15 @@ def main() raises:
 
 ## Running inside a clone of `tempo`
 
+Inside a local checkout, pass `-I .` when invoking `mojo` directly, or use the predefined `pixi` tasks:
+
 ```bash
 pixi run tests            # all 6 test suites (including 3,652,425-day calendar sweep)
 pixi run examples         # core tour, timezones/DST, and monotonic stopwatch
 pixi run bench            # runtime throughput benchmarks
-pixi run precompile-check # verify warning-free compilation with -Werror
+pixi run precompile-check # warning-free compilation with -Werror
+pixi run formal-check     # Lean 4 proofs, axiom audit, source-hash anchors, spec.lock
+pixi run formal-difftest  # Lean tempo-oracle vs compiled Mojo drivers (3,363 cases)
 ```
+
+Continue to the [Tutorial](tutorial.md) for a walkthrough of every type and common pattern, or read [Formal Verification](formal-verification.md) to see how `tempo` proves its RFC codecs and calendar math in Lean 4.

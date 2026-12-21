@@ -1,27 +1,26 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="tempo logo" width="96" height="96">
+  <img src="docs/logo.svg" alt="tempo logo" width="104" height="104">
 </p>
 
 <h1 align="center">tempo</h1>
 
 <p align="center">
-  <a href="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml"><img src="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://ehsanmok.github.io/tempo/"><img src="https://github.com/ehsanmok/tempo/actions/workflows/docs.yaml/badge.svg?branch=main" alt="Docs"></a>
-  <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-tempo-f59e0b" alt="mojo-forge"></a>
-  <a href="https://www.rfc-editor.org/rfc/rfc8536.html"><img src="https://img.shields.io/badge/RFC%203339%20%C2%B7%209557%20%C2%B7%208536%20%C2%B7%209110%20%C2%B7%205322-14b8a6" alt="RFC 3339 · 9557 · 8536 · 9110 · 5322"></a>
-  <a href="formal/REPORT.md"><img src="https://img.shields.io/badge/Lean%204-34%20Theorems%20%C2%B7%200%20sorry-6366f1" alt="Lean 4: 34 Theorems · 0 sorry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://prefix.dev/channels/mojo-forge/packages/tempo"><img src="https://img.shields.io/badge/mojo--forge-tempo-f59e0b?style=flat-square" alt="mojo-forge"></a>
+  <a href="https://github.com/ehsanmok/tempo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/tempo/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
+  <a href="https://ehsanmok.github.io/tempo/"><img src="https://img.shields.io/github/actions/workflow/status/ehsanmok/tempo/docs.yaml?branch=main&label=docs&style=flat-square" alt="Docs"></a>
+  <a href="docs/formal-verification.md"><img src="https://img.shields.io/badge/Lean%204-34%20theorems%20%C2%B7%200%20sorry-6366f1?style=flat-square" alt="Lean 4: 34 theorems, 0 sorry"></a>
+  <a href="formal/REPORT.md"><img src="https://img.shields.io/badge/RFC-3339%20%C2%B7%209557%20%C2%B7%208536%20%C2%B7%209110%20%C2%B7%205322-14b8a6?style=flat-square" alt="RFC 3339, 9557, 8536, 9110, 5322"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-eab308?style=flat-square" alt="License: MIT"></a>
 </p>
 
 <p align="center">
-  Fast, zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo.<br>
-  Full docs and API reference at <a href="https://ehsanmok.github.io/tempo/">ehsanmok.github.io/tempo</a>.
+  Zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo.<br>
+  Calendar math, codecs, TZif parsing, and DST rules are proved against the RFCs in Lean 4.<br>
+  Guides and API reference at <a href="https://ehsanmok.github.io/tempo/">ehsanmok.github.io/tempo</a>.
 </p>
 
 ```mojo
 from tempo import (
-    Date,
-    DateTime,
     Disambiguation,
     Duration,
     Instant,
@@ -33,7 +32,7 @@ from tempo import (
 
 def main() raises:
     var now = Timestamp.now()                                         # nanosecond UTC (22.4 ns; now_coarse() 3.5 ns)
-    var parsed = Timestamp.parse_rfc3339("2026-04-06T20:00:00+05:30") # 16B SIMD parser (10.7 ns UTC)
+    var parsed = Timestamp.parse_rfc3339("2026-04-06T20:00:00+05:30") # 16-byte SIMD parser (10.7 ns UTC)
     var http = parsed.format_http_date()                              # "Mon, 06 Apr 2026 14:30:00 GMT"
 
     comptime LAUNCH = Timestamp.parse_comptime["2026-12-21T00:00:00Z"]()
@@ -42,9 +41,9 @@ def main() raises:
     var zdt = ZonedDateTime.from_timestamp(parsed, ny)                # 26.0 ns (ArcPointer-shared TZif)
     print(zdt.format_rfc9557())                                       # 2026-04-06T10:30:00-04:00[America/New_York]
 
-    var t0 = Instant.now()                                            # monotonic clock (immune to NTP jumps)
+    var t0 = Instant.now()                                            # monotonic clock, unaffected by NTP steps
     sleep(Duration.from_millis(10))
-    print("elapsed:", t0.elapsed())                                   # e.g. 10.084211ms
+    print("elapsed:", t0.elapsed())
 ```
 
 <p align="center">
@@ -55,18 +54,19 @@ def main() raises:
   </picture>
 </p>
 
-## What it includes
+## What tempo provides
 
-`tempo` is implemented in pure Mojo with direct POSIX `libc` calls (`clock_gettime`, `nanosleep`, `open`/`read`/`close`, `readlink`, `getenv`) and zero external runtime dependencies. CI runs on `linux-64`, `linux-aarch64`, and `osx-arm64`.
+`tempo` is written in pure Mojo with direct POSIX `libc` calls (`clock_gettime`, `nanosleep`, `readlink`, `getenv`) and no external runtime libraries. Packages build on `linux-64`, `linux-aarch64`, and `osx-arm64`.
 
-- **Nanosecond value types (`Timestamp`, `Duration`, `Instant`):** Normalized 16-byte `(Int64, Int32)` structs with branchless arithmetic (`0.62 ns`), SIMD hashing (`2.18 ns`, usable directly in `Dict` and `Set`), Linux `CLOCK_*_COARSE` fast paths (`3.5 ns`), and `EINTR`-safe POSIX `sleep()`.
-- **Explicitly naive civil types (`Date`, `Time`, `DateTime`, `Weekday`):** Branchless Neri-Schneider Euclidean Affine Function (EAF) calendar math (`2.4 ns` `days_to_ymd`, `0.29 ns` `ymd_to_days`), exhaustively verified across all **3,652,425 days** from `0000-01-01` through `9999-12-31`, with ISO 8601 week dates and month-end clamping arithmetic (`Jan 31 + 1m -> Feb 28/29`).
-- **Pure-Mojo IANA timezones (`Offset`, `TimeZone`, `ZonedDateTime`, `TzifData`):** Reads RFC 8536 TZif v1/v2/v3 files directly from `/usr/share/zoneinfo` with path-traversal protection, resolves post-2038 DST via full POSIX TZ rule evaluation (including southern-hemisphere and 30-minute `Australia/Lord_Howe` shifts), handles DST gaps and folds with 4 `Disambiguation` modes (`COMPATIBLE`, `EARLIER`, `LATER`, `REJECT`), and round-trips RFC 9557 IXDTF strings.
-- **SIMD & zero-alloc codecs:** 16-byte SIMD RFC 3339 / ISO 8601 parser (`10.7 ns`), 200-byte 2-digit LUT zero-allocation SSO `format_iso8601()` (`13.9 ns`) and stack-buffer `to_iso8601_bytes()` (`10.9 ns`), RFC 9110 HTTP-date / RFC 2822 / RFC 850 / `asctime()` codecs, locale-free `strftime`/`strptime`, non-raising `try_parse_*`, and compile-time `parse_comptime["..."]()`.
+- `Timestamp`, `Duration`, and `Instant` are normalized 16-byte `(Int64, Int32)` structs with branchless arithmetic (0.62 ns), SIMD hashing (2.18 ns, usable directly in `Dict` and `Set`), Linux `CLOCK_*_COARSE` vDSO reads (3.5 ns), and `EINTR`-safe `sleep()`.
+- `Date`, `Time`, `DateTime`, and `Weekday` are explicitly naive civil calendar types backed by branchless Neri-Schneider Euclidean Affine Function (EAF) arithmetic (2.4 ns `days_to_ymd`, 0.29 ns `ymd_to_days`). The test suite sweeps all 3,652,425 days from `0000-01-01` through `9999-12-31`, and calendar arithmetic clamps overflowing month ends (`Jan 31 + 1 month -> Feb 28/29`).
+- `Offset`, `TimeZone`, `ZonedDateTime`, `TzifData`, and `PosixTzRule` read RFC 8536 TZif v1/v2/v3 files directly from `/usr/share/zoneinfo` with path-traversal checks, evaluate post-2038 POSIX TZ rules (including southern-hemisphere DST and 30-minute `Australia/Lord_Howe` shifts), resolve DST gaps and folds with four `Disambiguation` modes (`COMPATIBLE`, `EARLIER`, `LATER`, `REJECT`), and round-trip RFC 9557 IXDTF strings.
+- Codecs include a 16-byte SIMD RFC 3339 and ISO 8601 parser (10.7 ns), a 200-byte 2-digit lookup-table formatter that fits 20-byte UTC strings inside Mojo's inline SSO `String` (13.9 ns) or writes stack bytes directly (10.9 ns), strict RFC 9110 HTTP-date and RFC 5322 email-date parsers, locale-free `strftime`/`strptime`, non-raising `try_parse_*`, and compile-time `parse_comptime["..."]()`.
+- Core calendar math, duration normalization, RFC parsers, TZif validation, and DST disambiguation are formally verified in Lean 4, backed by differential and mutation testing.
 
 ## Install
 
-Add `tempo` from [mojo-forge](https://prefix.dev/channels/mojo-forge/packages/tempo) to your project's `pixi.toml`:
+Add `tempo` from [mojo-forge](https://prefix.dev/channels/mojo-forge/packages/tempo) to your `pixi.toml`:
 
 ```toml
 [workspace]
@@ -86,7 +86,7 @@ tempo = ">=1.0.0,<2.0.0"
 pixi install
 ```
 
-Requires [pixi](https://pixi.sh). To track `main` from git (requires `preview = ["pixi-build"]` under `[workspace]`):
+Requires [pixi](https://pixi.sh). To track `main` directly from git, add `preview = ["pixi-build"]` under `[workspace]` and point to the repository:
 
 ```toml
 [dependencies]
@@ -95,14 +95,26 @@ tempo = { git = "https://github.com/ehsanmok/tempo.git", branch = "main" }
 
 ## Choosing a type
 
-| Type | Size | Precision / Range | Best for |
+| Type | Size | Precision or range | Use when you need |
 |---|---|---|---|
 | `Timestamp` | 16 B | UTC nanoseconds | Event logs, wire protocols, database timestamps, APIs |
-| `Duration` | 16 B | Signed nanoseconds | Timeouts, spans, compact (`"2h30m"`) & ISO 8601 (`"PT2H30M"`) |
+| `Duration` | 16 B | Signed nanoseconds | Timeouts, spans, compact (`"2h30m"`) and ISO 8601 (`"PT2H30M"`) |
 | `Instant` | 16 B | Monotonic nanoseconds | Latency measurement, stopwatches, deadlines, `sleep()` |
 | `Date` / `Time` / `DateTime` | 8 / 8 / 16 B | Naive civil calendar | Birthdays, billing dates, schedules without a zone |
-| `Offset` | 4 B | Fixed `±23:59:59` | RFC 3339 / RFC 2822 fixed UTC offsets |
+| `Offset` | 4 B | Fixed `±23:59:59` | RFC 3339 and RFC 5322 fixed UTC offsets |
 | `TimeZone` / `ZonedDateTime` | 64 / 112 B | IANA TZif + POSIX TZ | Local wall-clock display, DST-aware calendar scheduling, RFC 9557 |
+
+## Formal verification
+
+[`formal/`](formal/README.md) treats Lean 4 specifications as the source of truth for `tempo`. Every RFC parser, calendar bijection, duration invariant, TZif validator, and DST disambiguation rule is specified in Lean 4.34.1 first, proved with zero `sorry` and standard axioms only, and checked against compiled Mojo code on every change.
+
+- 34 audited Lean 4 theorems across 7 modules (`Calendar`, `Duration`, `Disambiguation`, `Tzif`, `Rfc3339`, `Rfc9557`, `HttpDate`), covering RFC 3339 section 5.6 leap seconds, RFC 9557 critical flags and `Z`/`-00:00` offset projection, RFC 8536 TZif v1/v2/v3 validation, RFC 9110 strict HTTP-date, RFC 5322 email dates, Neri-Schneider EAF bijection across ±400 million years, `Duration` normalization, and all 4 DST disambiguation modes.
+- 7 source-hash fidelity anchors (`pixi run formal-anchors`) linking each Lean impl model to the normalized Mojo source body it mirrors, plus a human-only `formal/spec.lock` (`formal/scripts/spec_guard.py`) and a `formal-drift` pre-commit hook that reject unreviewed spec changes or stale models.
+- 3,363 differential test cases (`pixi run formal-difftest`) executing compiled Mojo drivers side by side with the native Lean `tempo-oracle` across 9 targets (0 mismatches), with automatic binary delta-minimization on any divergence.
+- 25/25 mutants killed (`pixi run formal-mutate`, 100% kill rate) across all 7 verified domains.
+- The formal-first audit and differential fuzzer caught 10 real bugs in `tempo` before release (including colonless `±HHMM` accepted under strict RFC 3339, unvalidated HTTP/RFC 5322 weekdays, missing field-boundary whitespace, non-NUL-terminated TZif designation buffers, `Int64.MIN` division overflow, and `Duration.parse` silent integer wrapping), all fixed with regression tests.
+
+Read [Formal Verification](docs/formal-verification.md) for the full method and workflow, or [formal/REPORT.md](formal/REPORT.md) for the theorem inventory and audit log.
 
 ## Benchmarks
 
@@ -110,44 +122,44 @@ Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_
 
 | Operation | `tempo v1.0.0` | `tempo v0.2.3` | CPython | Speedup |
 |---|---:|---:|---:|---:|
-| `Timestamp.now()` | **22.4 ns** | 23.4 ns | 249.6 ns | **11.1x** vs CPython |
-| `Timestamp.now_coarse()` | **3.5 ns** | — | 249.6 ns | **70.9x** vs CPython |
-| `parse_rfc3339` (UTC, SIMD) | **10.7 ns** | — | 107.2 ns | **10.0x** vs CPython |
-| `parse_http_date` (RFC 9110) | **18.6 ns** | — | 2,400.3 ns | **129.4x** vs CPython |
-| `format_iso8601` (`String`, SSO) | **13.9 ns** | 254.4 ns | 736.3 ns | **18.3x** vs v0.2.3 · **53.1x** vs CPython |
-| `to_iso8601_bytes` (0-alloc) | **10.9 ns** | 254.4 ns | 736.3 ns | **23.4x** vs v0.2.3 · **67.7x** vs CPython |
-| `to_http_date_bytes` (0-alloc) | **16.9 ns** | — | 1,480.8 ns | **87.8x** vs CPython |
-| `days_to_ymd` / `ymd_to_days` | **2.4 / 0.29 ns** | — | — | **410M / 3.4B ops/s** |
-| `Timestamp.__add__` | **0.62 ns** | 0.38 ns | 60.0 ns | **96.2x** vs CPython |
-| `hash(Timestamp)` | **2.18 ns** | — | 48.4 ns | **22.2x** vs CPython |
-| `ZonedDateTime.from_timestamp` | **26.0 ns** | — | 277.4 ns | **10.7x** vs CPython |
+| `Timestamp.now()` | 22.4 ns | 23.4 ns | 249.6 ns | 11.1x vs CPython |
+| `Timestamp.now_coarse()` | 3.5 ns | n/a | 249.6 ns | 70.9x vs CPython |
+| `parse_rfc3339` (UTC, SIMD) | 10.7 ns | n/a | 107.2 ns | 10.0x vs CPython |
+| `parse_http_date` (RFC 9110) | 18.6 ns | n/a | 2,400.3 ns | 129.4x vs CPython |
+| `format_iso8601` (`String`, SSO) | 13.9 ns | 254.4 ns | 736.3 ns | 18.3x vs v0.2.3 · 53.1x vs CPython |
+| `to_iso8601_bytes` (0-alloc) | 10.9 ns | 254.4 ns | 736.3 ns | 23.4x vs v0.2.3 · 67.7x vs CPython |
+| `to_http_date_bytes` (0-alloc) | 16.9 ns | n/a | 1,480.8 ns | 87.8x vs CPython |
+| `days_to_ymd` / `ymd_to_days` | 2.4 / 0.29 ns | n/a | n/a | 410M / 3.4B ops/s |
+| `Timestamp.__add__` | 0.62 ns | 0.38 ns | 60.0 ns | 96.2x vs CPython |
+| `hash(Timestamp)` | 2.18 ns | n/a | 48.4 ns | 22.2x vs CPython |
+| `ZonedDateTime.from_timestamp` | 26.0 ns | n/a | 277.4 ns | 10.7x vs CPython |
 
-## Formal verification & RFC compliance
+## Documentation
 
-`tempo` ships a [`formal/`](formal/README.md) verification suite in **Lean 4.34.1** modeled on [`flare/formal`](https://github.com/ehsanmok/flare/tree/main/formal) — covering RFC 3339 (§5.6 leap seconds), RFC 9557 (IXDTF critical flags & `Z`/`-00:00` projection), RFC 8536 (TZif v1/v2/v3 & POSIX TZ), RFC 9110 (strict HTTP-date), RFC 5322 (email dates), Neri-Schneider EAF calendar math, `Duration` normalization, and DST disambiguation:
+| Guide | Topics |
+|---|---|
+| [Overview](docs/index.md) | Package layout and type summary |
+| [Getting Started](docs/getting-started.md) | Installation from `mojo-forge`, five-minute tour, local commands |
+| [Tutorial](docs/tutorial.md) | End-to-end walkthrough of timestamps, durations, monotonic deadlines, civil calendars, DST scheduling, collections, and zero-alloc formatting |
+| [Parsing & Formatting](docs/parsing-and-formatting.md) | Strict RFC 3339 vs. ISO 8601, leap seconds, RFC 9110 HTTP-date, RFC 5322 email dates, `strftime`/`strptime`, duration codecs |
+| [TimeZones & DST](docs/timezones-and-dst.md) | Pure-Mojo TZif loading, post-2038 POSIX TZ rules, gap/fold `Disambiguation`, physical vs. civil arithmetic, RFC 9557 IXDTF |
+| [Formal Verification](docs/formal-verification.md) | FV-first Lean 4 methodology, 34 theorems, `spec.lock`, differential oracle, mutation testing, and bugs caught |
+| [Architecture](docs/architecture.md) | Module graph, 16-byte normalization, Neri-Schneider EAF math, SIMD parsing, and `ArcPointer` TZif sharing |
+| [Benchmarks](docs/benchmarks.md) | Complete latency table and methodology against `v0.2.3` and CPython |
 
-- **34 zero-`sorry` Lean 4 theorems** across 7 modules (`#print axioms` audited: standard axioms only).
-- **7 source-hash fidelity anchors** (`pixi run formal-anchors`) linking every Lean impl model to its Mojo source body.
-- **3,350 differential test cases** (`pixi run formal-difftest`) executing compiled Mojo drivers against the native Lean `tempo-oracle` across 9 targets (**0 mismatches**).
-- **100% mutation kill rate** (`pixi run formal-mutate`: **21/21 mutants killed** across all 7 verified domains).
-
-See [formal/REPORT.md](formal/REPORT.md) for the theorem inventory, RFC compliance matrix, and adversarial audit findings.
-
-## Development & documentation
+## Development
 
 ```bash
-pixi run tests            # run all 6 test suites (including 3.65M-day sweep)
-pixi run examples         # run core, timezone/DST, and stopwatch examples
-pixi run bench            # run throughput benchmarks
+pixi run tests            # all 6 test suites (including 3,652,425-day calendar sweep)
+pixi run examples         # core tour, timezones/DST, and monotonic stopwatch
+pixi run bench            # runtime throughput benchmarks
 pixi run precompile-check # verify warning-free compilation with -Werror
-pixi run formal-check     # verify 34 Lean 4 theorems, axioms, and source-hash anchors
-pixi run formal-difftest  # run Lean oracle vs compiled Mojo (3,350 cases)
-pixi run formal-mutate    # run 21-mutant mutation testing suite (100% kill rate)
+pixi run formal-check     # 34 Lean 4 theorems, axiom audit, anchors, and spec.lock guard
+pixi run formal-difftest  # Lean tempo-oracle vs compiled Mojo drivers (3,363 cases)
+pixi run formal-mutate    # 25-mutant mutation suite (100% kill rate)
 pixi run -e dev docs      # serve local mojodoc site
 ```
 
-Documentation guides: [Overview](docs/index.md) · [Getting Started](docs/getting-started.md) · [Tutorial](docs/tutorial.md) · [Parsing & Formatting](docs/parsing-and-formatting.md) · [TimeZones & DST](docs/timezones-and-dst.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md).
-
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)

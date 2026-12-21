@@ -1,6 +1,6 @@
 [site]
-title = "tempo — Fast Date, Time, Duration & IANA TimeZone Library for Mojo"
-description = "Fast, zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo with 16-byte SIMD RFC 3339 codecs, branchless EAF calendar math, and pure-Mojo RFC 8536 TZif + POSIX TZ support."
+title = "tempo: Date, Time, Duration, and IANA TimeZone Library for Mojo"
+description = "Zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo with 16-byte SIMD RFC 3339 codecs, branchless EAF calendar math, pure-Mojo RFC 8536 TZif and POSIX TZ support, and Lean 4 formal proofs."
 repository = "https://github.com/ehsanmok/tempo"
 
 [theme]
@@ -33,6 +33,7 @@ links = [
   "Getting Started|/docs/getting-started/index.html",
   "Tutorial|/docs/tutorial/index.html",
   "TimeZones & DST|/docs/timezones-and-dst/index.html",
+  "Formal Verification|/docs/formal-verification/index.html",
   "Benchmarks|/docs/benchmarks/index.html",
 ]
 
@@ -43,14 +44,15 @@ sections = ["Getting Started", "Guides", "Reference"]
 
 [llms]
 enabled = true
-summary = "Fast, zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo. Features nanosecond Timestamp, Duration, and Instant, naive civil Date/Time/DateTime/Weekday, fixed Offset, pure-Mojo RFC 8536 TZif + POSIX TZ TimeZone and ZonedDateTime with DST gap/fold disambiguation, 16-byte SIMD RFC 3339 parsing, zero-allocation formatting, HTTP-date/RFC 2822, and strftime/strptime."
+summary = "Zero-dependency date, time, duration, monotonic clock, and IANA timezone library for Mojo. Includes nanosecond Timestamp, Duration, and Instant, naive civil Date/Time/DateTime/Weekday, fixed Offset, pure-Mojo RFC 8536 TZif and POSIX TZ TimeZone and ZonedDateTime with DST gap/fold disambiguation, 16-byte SIMD RFC 3339 parsing, zero-allocation formatting, RFC 9110 HTTP-date and RFC 5322 codecs, strftime/strptime, and a Lean 4 formal verification suite (34 zero-sorry theorems, 3,363 differential oracle cases, 25/25 mutants killed)."
 notes = """
 Inside a clone of tempo, pass `-I .` (`pixi run mojo -I . file.mojo` or `pixi run tests`).
-Key rules:
-(1) Everything public is re-exported from `tempo`: `from tempo import Timestamp, Duration, Instant, sleep, Weekday, Date, Time, DateTime, Offset, TimeZone, ZonedDateTime, Disambiguation, TzOffsetInfo`.
-(2) `Timestamp`, `Duration`, and `Instant` are 16-byte nanosecond value types (`(Int64, Int32)` normalized with `0 <= nsecs < 1_000_000_000`). Use `Timestamp` for UTC wall-clock instants, `Instant` for monotonic elapsed-time / deadline measurement, and `Date`/`Time`/`DateTime` for explicitly naive civil calendar values.
-(3) `Timestamp.parse_rfc3339(s)` (strict, requires timezone designator) and `Timestamp.parse_iso8601(s)` (accepts optional timezone) run a 16-byte SIMD parser (~10.7 ns for UTC). Use `try_parse_*` for non-raising parsing and `parse_comptime["..."]()` for zero-cost compile-time constants.
-(4) For zero-heap-allocation formatting on hot paths, use `ts.to_iso8601_bytes()` (10.9 ns), `ts.to_http_date_bytes()` (16.9 ns), or `format_into(buf)`. Even `ts.format_iso8601()` fits in Mojo's 23-byte SSO `String` with zero heap allocation (13.9 ns).
+Core rules:
+(1) Public types are re-exported from `tempo`: `from tempo import Timestamp, Duration, Instant, sleep, Weekday, Date, Time, DateTime, Offset, TimeZone, ZonedDateTime, Disambiguation, TzifData, PosixTzRule, TzOffsetInfo`.
+(2) `Timestamp`, `Duration`, and `Instant` are 16-byte nanosecond value types (`(Int64, Int32)` normalized with `0 <= nsecs < 1_000_000_000`). Use `Timestamp` for UTC wall-clock instants, `Instant` for monotonic elapsed-time and deadline measurement, and `Date`/`Time`/`DateTime` for explicitly naive civil calendar values.
+(3) `Timestamp.parse_rfc3339(s)` enforces strict RFC 3339 section 5.6 (requires `Z`/`z` or `±HH:MM` and validates 23:59:60 UTC leap seconds). `Timestamp.parse_iso8601(s)` also accepts compact `±HHMM` offsets and naive strings treated as UTC. Use `try_parse_*` for non-raising parsing and `parse_comptime["..."]()` for compile-time constants.
+(4) For zero-heap-allocation formatting on hot paths, use `ts.to_iso8601_bytes()` (10.9 ns), `ts.to_http_date_bytes()` (16.9 ns), or `ts.format_iso8601_into(buf)`. Whole-second `ts.format_iso8601()` fits in Mojo's 23-byte SSO `String` with zero heap allocation (13.9 ns).
 (5) `TimeZone.load("America/New_York")` parses `/usr/share/zoneinfo` RFC 8536 TZif v1/v2/v3 files and post-2038 POSIX TZ footers in pure Mojo, backed by an `ArcPointer[TzifData]` so copying into `ZonedDateTime` is O(1) (~26 ns total for `ZonedDateTime.from_timestamp`).
 (6) On `ZonedDateTime`, `+ Duration` performs physical elapsed-time arithmetic while `add_days`/`add_months`/`add_years` perform DST-aware civil calendar arithmetic using `Disambiguation` (`COMPATIBLE`, `EARLIER`, `LATER`, `REJECT`).
+(7) Lean 4 formal specifications under `formal/Tempo/` are the source of truth; verify changes with `pixi run formal-check` and `pixi run formal-difftest`.
 """
