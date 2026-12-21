@@ -268,12 +268,21 @@ struct Duration(
 
         var total_ns: Int128 = 0
         var any_part = False
+        # Maximum magnitude representable in Duration (Int64.MAX secs + 999_999_999 ns)
+        # plus 1 second headroom for Int64.MIN (checked precisely in _from_total_nanos_checked).
+        comptime _MAX_MAG_NS: Int128 = (
+            Int128(9_223_372_036_854_775_807) * Int128(1_000_000_000)
+            + Int128(1_000_000_000)
+        )
 
         while i < n:
             var int_start = i
             var int_val: Int128 = 0
             while i < n and b[i] >= 48 and b[i] <= 57:
-                int_val = int_val * 10 + Int128(Int(b[i]) - 48)
+                var digit = Int128(Int(b[i]) - 48)
+                if int_val > (_MAX_MAG_NS - digit) // 10:
+                    raise Error("tempo: duration overflow: " + String(s))
+                int_val = int_val * 10 + digit
                 i += 1
             var has_int = i > int_start
 
@@ -343,9 +352,17 @@ struct Duration(
             else:
                 raise Error("tempo: unknown duration unit in: " + String(s))
 
-            total_ns += int_val * unit_ns
+            if int_val > _MAX_MAG_NS // unit_ns:
+                raise Error("tempo: duration overflow: " + String(s))
+            var part_ns = int_val * unit_ns
             if has_frac:
-                total_ns += (frac_val * unit_ns) // frac_scale
+                var frac_ns = (frac_val * unit_ns) // frac_scale
+                if part_ns > _MAX_MAG_NS - frac_ns:
+                    raise Error("tempo: duration overflow: " + String(s))
+                part_ns += frac_ns
+            if total_ns > _MAX_MAG_NS - part_ns:
+                raise Error("tempo: duration overflow: " + String(s))
+            total_ns += part_ns
             any_part = True
 
         if not any_part:
@@ -353,7 +370,7 @@ struct Duration(
 
         if neg:
             total_ns = -total_ns
-        return Duration._from_total_nanos(total_ns)
+        return Duration._from_total_nanos_checked(total_ns, s)
 
     @staticmethod
     def try_parse(s: StringSpan) -> Optional[Duration]:
@@ -404,6 +421,10 @@ struct Duration(
         var in_time = False
         var total_ns: Int128 = 0
         var any_part = False
+        comptime _MAX_MAG_NS: Int128 = (
+            Int128(9_223_372_036_854_775_807) * Int128(1_000_000_000)
+            + Int128(1_000_000_000)
+        )
 
         while i < n:
             if b[i] == 84 or b[i] == 116:  # 'T' / 't'
@@ -423,7 +444,12 @@ struct Duration(
             var num_start = i
             var val: Int128 = 0
             while i < n and b[i] >= 48 and b[i] <= 57:
-                val = val * 10 + Int128(Int(b[i]) - 48)
+                var digit = Int128(Int(b[i]) - 48)
+                if val > (_MAX_MAG_NS - digit) // 10:
+                    raise Error(
+                        "tempo: ISO 8601 duration overflow: " + String(s)
+                    )
+                val = val * 10 + digit
                 i += 1
             if i == num_start:
                 raise Error(
@@ -492,9 +518,19 @@ struct Duration(
                         + String(s)
                     )
 
-            total_ns += val * unit_ns
+            if val > _MAX_MAG_NS // unit_ns:
+                raise Error("tempo: ISO 8601 duration overflow: " + String(s))
+            var part_ns = val * unit_ns
             if has_frac:
-                total_ns += (frac_val * unit_ns) // frac_scale
+                var frac_ns = (frac_val * unit_ns) // frac_scale
+                if part_ns > _MAX_MAG_NS - frac_ns:
+                    raise Error(
+                        "tempo: ISO 8601 duration overflow: " + String(s)
+                    )
+                part_ns += frac_ns
+            if total_ns > _MAX_MAG_NS - part_ns:
+                raise Error("tempo: ISO 8601 duration overflow: " + String(s))
+            total_ns += part_ns
             any_part = True
 
         if not any_part:
@@ -502,7 +538,23 @@ struct Duration(
 
         if neg:
             total_ns = -total_ns
-        return Duration._from_total_nanos(total_ns)
+        return Duration._from_total_nanos_checked(total_ns, s)
+
+    @staticmethod
+    def _from_total_nanos_checked(
+        total_ns: Int128, s: StringSpan
+    ) raises -> Duration:
+        var denom = Int128(_NANOS_PER_SEC_I64)
+        var q = total_ns // denom
+        var r = total_ns - q * denom
+        if r < 0:
+            q -= 1
+            r += denom
+        comptime _I64_MIN_128 = Int128(-9_223_372_036_854_775_807) - Int128(1)
+        comptime _I64_MAX_128 = Int128(9_223_372_036_854_775_807)
+        if q < _I64_MIN_128 or q > _I64_MAX_128:
+            raise Error("tempo: duration seconds overflow Int64: " + String(s))
+        return Duration._from_normalized(Int64(q), Int32(r))
 
     @staticmethod
     @always_inline
@@ -624,7 +676,7 @@ struct Duration(
         var s = self.secs()
         if s >= 0:
             return s // _SECS_PER_MINUTE
-        return -((-s) // _SECS_PER_MINUTE)
+        return Int64(-((-Int128(s)) // Int128(_SECS_PER_MINUTE)))
 
     @always_inline
     def hours(self) -> Int64:
@@ -633,7 +685,7 @@ struct Duration(
         var s = self.secs()
         if s >= 0:
             return s // _SECS_PER_HOUR
-        return -((-s) // _SECS_PER_HOUR)
+        return Int64(-((-Int128(s)) // Int128(_SECS_PER_HOUR)))
 
     @always_inline
     def days(self) -> Int64:
@@ -642,7 +694,7 @@ struct Duration(
         var s = self.secs()
         if s >= 0:
             return s // _SECS_PER_DAY
-        return -((-s) // _SECS_PER_DAY)
+        return Int64(-((-Int128(s)) // Int128(_SECS_PER_DAY)))
 
     @always_inline
     def abs(self) -> Duration:

@@ -167,13 +167,15 @@ def parse_rfc3339_fast(
     ):
         return (0, 0, 0, False)
 
-    # Clamp POSIX leap second 60 -> 59 (matching RFC 3339 / Rust jiff).
-    sec -= Int(sec == 60)
-
+    var is_leap_sec = sec == 60
     # Fast path for the most common 20-byte UTC form "YYYY-MM-DDTHH:MM:SSZ".
     if n == 20 and (
         ptr[unsafe_offset=19] == 90 or ptr[unsafe_offset=19] == 122
     ):
+        if is_leap_sec:
+            if hour != 23 or minute != 59:
+                return (0, 0, 0, False)
+            sec = 59
         var total = ymd_to_days(year, month, day) * _SECS_PER_DAY + Int64(
             hour * 3600 + minute * 60 + sec
         )
@@ -238,6 +240,14 @@ def parse_rfc3339_fast(
             offset_secs = sign * Int32(oh * 3600 + om * 60)
         else:
             return (0, 0, 0, False)
+
+    if is_leap_sec:
+        # RFC 3339 §5.6: leap second 60 is only valid at 23:59:60 UTC.
+        var utc_tod = Int64(hour * 3600 + minute * 60) - Int64(offset_secs)
+        var utc_mod = utc_tod - (utc_tod // _SECS_PER_DAY) * _SECS_PER_DAY
+        if utc_mod != 86340:
+            return (0, 0, 0, False)
+        sec = 59
 
     var total_secs = (
         ymd_to_days(year, month, day) * _SECS_PER_DAY
@@ -491,16 +501,54 @@ def _skip_spaces(b: Span[UInt8, _], mut pos: Int):
         pos += 1
 
 
-def _parse_rfc2822_tz(b: Span[UInt8, _], pos: Int) raises -> Int32:
-    """Parse RFC 2822 / HTTP timezone token (`GMT`, `UTC`, `±HHMM`, US abbrevs).
-    """
+def _skip_optional_rfc5322_comment(b: Span[UInt8, _], mut pos: Int) raises:
+    """Skip trailing whitespace and optional parenthesized RFC 5322 comment."""
+    var n = len(b)
+    _skip_spaces(b, pos)
+    if pos < n and b[pos] == 40:  # '('
+        var depth = 1
+        pos += 1
+        while pos < n and depth > 0:
+            var c = b[pos]
+            if c == 92 and pos + 1 < n:  # '\\' escape
+                pos += 2
+                continue
+            if c == 40:
+                depth += 1
+            elif c == 41:
+                depth -= 1
+            pos += 1
+        if depth != 0:
+            raise Error("tempo: unclosed comment in RFC 5322 date")
+        _skip_spaces(b, pos)
+
+
+def _parse_rfc2822_tz(
+    b: Span[UInt8, _], pos: Int, strict_http: Bool = False
+) raises -> Int32:
+    """Parse RFC 9110 / RFC 5322 timezone token (`GMT`, `±HHMM`, `obs-zone`)."""
     var n = len(b)
     if pos >= n:
-        raise Error("tempo: missing timezone in RFC 2822 / HTTP-date")
+        raise Error("tempo: missing timezone in RFC 5322 / HTTP-date")
+
+    if strict_http:
+        # RFC 9110 §5.6.7 mandates literal "GMT".
+        if (
+            pos + 3 <= n
+            and b[pos] == 71
+            and b[pos + 1] == 77
+            and b[pos + 2] == 84
+        ):
+            var end = pos + 3
+            _skip_spaces(b, end)
+            if end == n:
+                return 0
+        raise Error("tempo: RFC 9110 HTTP-date requires 'GMT' timezone")
+
     var c0 = b[pos]
     if c0 == 43 or c0 == 45:  # '+' / '-'
         if pos + 5 > n:
-            raise Error("tempo: truncated numeric offset in RFC 2822 date")
+            raise Error("tempo: truncated numeric offset in RFC 5322 date")
         var sign: Int32 = 1 if c0 == 43 else -1
         var h0 = Int(b[pos + 1]) - 48
         var h1 = Int(b[pos + 2]) - 48
@@ -516,25 +564,44 @@ def _parse_rfc2822_tz(b: Span[UInt8, _], pos: Int) raises -> Int32:
             or m1 < 0
             or m1 > 9
         ):
-            raise Error("tempo: invalid numeric offset in RFC 2822 date")
+            raise Error("tempo: invalid numeric offset in RFC 5322 date")
         var hh = h0 * 10 + h1
         var mm = m0 * 10 + m1
         if hh > 23 or mm > 59:
-            raise Error("tempo: numeric offset out of range in RFC 2822 date")
+            raise Error("tempo: numeric offset out of range in RFC 5322 date")
         var end = pos + 5
-        _skip_spaces(b, end)
+        _skip_optional_rfc5322_comment(b, end)
         if end != n:
-            raise Error("tempo: trailing characters after RFC 2822 timezone")
+            raise Error("tempo: trailing characters after RFC 5322 timezone")
         return sign * Int32(hh * 3600 + mm * 60)
 
-    var rem = n - pos
+    # Measure alphabetic token length up to space / '(' / end.
+    var tok_end = pos
+    while (
+        tok_end < n
+        and b[tok_end] != 32
+        and b[tok_end] != 9
+        and b[tok_end] != 40
+    ):
+        tok_end += 1
+    var tok_len = tok_end - pos
+    var tail = tok_end
+    _skip_optional_rfc5322_comment(b, tail)
+    if tail != n:
+        raise Error("tempo: trailing characters after RFC 5322 timezone")
+
+    if tok_len == 1:
+        # RFC 5322 §4.3 military obs-zone: A-I, K-Z -> -0000 (UTC).
+        var lo = _ascii_lower(b[pos])
+        if lo >= 97 and lo <= 122 and lo != 106:  # 'a'..'z' except 'j'
+            return 0
     if (
-        rem == 2
+        tok_len == 2
         and _ascii_lower(b[pos]) == 117
         and _ascii_lower(b[pos + 1]) == 116
     ):
         return 0  # UT
-    if rem == 3:
+    if tok_len == 3:
         if _match_ci3(b, pos, 103, 109, 116):  # gmt
             return 0
         if _match_ci3(b, pos, 117, 116, 99):  # utc
@@ -555,10 +622,12 @@ def _parse_rfc2822_tz(b: Span[UInt8, _], pos: Int) raises -> Int32:
             return -8 * 3600
         if _match_ci3(b, pos, 112, 100, 116):  # pdt
             return -7 * 3600
-    raise Error("tempo: unsupported timezone token in RFC 2822 / HTTP-date")
+    raise Error("tempo: unsupported timezone token in RFC 5322 / HTTP-date")
 
 
-def parse_http_or_rfc2822(s: StringSpan) raises -> Tuple[Int64, Int32]:
+def parse_http_or_rfc2822(
+    s: StringSpan, strict_http: Bool = False
+) raises -> Tuple[Int64, Int32]:
     """Parse RFC 9110 HTTP-date (IMF-fixdate, RFC 850, asctime) or RFC 2822.
 
     Returns `(utc_secs, offset_secs)`.
@@ -614,10 +683,11 @@ def parse_http_or_rfc2822(s: StringSpan) raises -> Tuple[Int64, Int32]:
                 and d <= days_in_month(y, mon)
                 and h <= 23
                 and mi <= 59
-                and sec <= 60
+                and (sec <= 59 or (sec == 60 and h == 23 and mi == 59))
             ):
+                var clamped = 59 if sec == 60 else sec
                 var total = ymd_to_days(y, mon, d) * _SECS_PER_DAY + Int64(
-                    h * 3600 + mi * 60 + sec
+                    h * 3600 + mi * 60 + clamped
                 )
                 return (total, 0)
 
@@ -662,17 +732,21 @@ def parse_http_or_rfc2822(s: StringSpan) raises -> Tuple[Int64, Int32]:
             raise Error("tempo: trailing bytes in asctime date: " + String(s))
         var y = Int64(y_res[0])
         var d = d_res[0]
+        var asc_sec = s_res[0]
         if (
             d < 1
             or d > days_in_month(y, mon)
             or h_res[0] > 23
             or m_res[0] > 59
-            or s_res[0] > 60
+            or asc_sec > 60
+            or (asc_sec == 60 and (h_res[0] != 23 or m_res[0] != 59))
         ):
             raise Error("tempo: out-of-range asctime date: " + String(s))
+        if asc_sec == 60:
+            asc_sec = 59
         return (
             ymd_to_days(y, mon, d) * _SECS_PER_DAY
-            + Int64(h_res[0] * 3600 + m_res[0] * 60 + s_res[0]),
+            + Int64(h_res[0] * 3600 + m_res[0] * 60 + asc_sec),
             0,
         )
 
@@ -718,32 +792,44 @@ def parse_http_or_rfc2822(s: StringSpan) raises -> Tuple[Int64, Int32]:
         raise Error("tempo: invalid hour in RFC 2822 / HTTP-date: " + String(s))
     pos += 1
     var m_res = _read_int(b, pos, 2)
-    if m_res[1] != 2 or pos >= n or b[pos] != 58:
+    if m_res[1] != 2:
         raise Error(
-            "tempo: invalid minute in RFC 2822 / HTTP-date: " + String(s)
+            "tempo: invalid minute in RFC 5322 / HTTP-date: " + String(s)
         )
-    pos += 1
-    var s_res = _read_int(b, pos, 2)
-    if s_res[1] != 2:
-        raise Error(
-            "tempo: invalid second in RFC 2822 / HTTP-date: " + String(s)
-        )
+    var sec_val = 0
+    if pos < n and b[pos] == 58:  # ':'
+        pos += 1
+        var s_res = _read_int(b, pos, 2)
+        if s_res[1] != 2:
+            raise Error(
+                "tempo: invalid second in RFC 5322 / HTTP-date: " + String(s)
+            )
+        sec_val = s_res[0]
+    elif strict_http:
+        raise Error("tempo: HTTP-date requires seconds: " + String(s))
     _skip_spaces(b, pos)
 
-    var off = _parse_rfc2822_tz(b, pos)
+    var off = _parse_rfc2822_tz(b, pos, strict_http=strict_http)
 
     if (
         day < 1
         or day > days_in_month(year, mon)
         or h_res[0] > 23
         or m_res[0] > 59
-        or s_res[0] > 60
+        or sec_val > 60
     ):
-        raise Error("tempo: out-of-range RFC 2822 / HTTP-date: " + String(s))
+        raise Error("tempo: out-of-range RFC 5322 / HTTP-date: " + String(s))
+
+    if sec_val == 60:
+        var utc_tod = Int64(h_res[0] * 3600 + m_res[0] * 60) - Int64(off)
+        var utc_mod = utc_tod - (utc_tod // _SECS_PER_DAY) * _SECS_PER_DAY
+        if utc_mod != 86340:
+            raise Error("tempo: invalid leap second in RFC 5322 / HTTP-date")
+        sec_val = 59
 
     var total = (
         ymd_to_days(year, mon, day) * _SECS_PER_DAY
-        + Int64(h_res[0] * 3600 + m_res[0] * 60 + s_res[0])
+        + Int64(h_res[0] * 3600 + m_res[0] * 60 + sec_val)
         - Int64(off)
     )
     return (total, off)

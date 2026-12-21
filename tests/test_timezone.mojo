@@ -168,6 +168,53 @@ def test_synthetic_tzif_v1() raises:
         raised = True
     assert_true(raised)
 
+    # RFC 8536 §3.1/§3.2 adversarial malformed TZif payloads rejected
+    # 1. Unknown version byte ('9')
+    var bad_ver = raw.copy()
+    bad_ver[4] = 57
+    var r_ver = False
+    try:
+        _ = TzifData.parse(bad_ver)
+    except:
+        r_ver = True
+    assert_true(r_ver)
+
+    # 2. Overflowing u32::MAX header count (timecnt = 0xFFFFFFFF)
+    var bad_ovf = raw.copy()
+    bad_ovf[32] = 0xFF
+    bad_ovf[33] = 0xFF
+    bad_ovf[34] = 0xFF
+    bad_ovf[35] = 0xFF
+    var r_ovf = False
+    try:
+        _ = TzifData.parse(bad_ovf)
+    except:
+        r_ovf = True
+    assert_true(r_ovf)
+
+    # 3. Invalid isdst byte (2)
+    var bad_dst = raw.copy()
+    bad_dst[44 + 4 + 1 + 4] = 2
+    var r_dst = False
+    try:
+        _ = TzifData.parse(bad_dst)
+    except:
+        r_dst = True
+    assert_true(r_dst)
+
+    # 4. Forbidden Int32.MIN utoff (-2^31)
+    var bad_utoff = raw.copy()
+    bad_utoff[44 + 4 + 1 + 0] = 0x80
+    bad_utoff[44 + 4 + 1 + 1] = 0x00
+    bad_utoff[44 + 4 + 1 + 2] = 0x00
+    bad_utoff[44 + 4 + 1 + 3] = 0x00
+    var r_utoff = False
+    try:
+        _ = TzifData.parse(bad_utoff)
+    except:
+        r_utoff = True
+    assert_true(r_utoff)
+
 
 def test_system_iana_zones() raises:
     var ny = TimeZone.load("America/New_York")
@@ -324,7 +371,44 @@ def test_physical_vs_civil_dst_arithmetic_and_rfc9557() raises:
     assert_equal(parsed.timestamp(), civ.timestamp())
     assert_equal(parsed.timezone().name(), "America/New_York")
 
-    # Inconsistent offset in IXDTF raises
+    # RFC 9557 §4.3: 'Z' and '-00:00' project UTC instant into bracketed zone
+    var z_proj = ZonedDateTime.parse_rfc9557(
+        "2026-07-15T12:00:00Z[America/New_York]"
+    )
+    assert_equal(z_proj.hour(), 8)
+    assert_equal(z_proj.offset().total_secs(), -4 * 3600)
+
+    var neg0_proj = ZonedDateTime.parse_rfc9557(
+        "2026-07-15T12:00:00-00:00[!America/New_York][u-ca=iso8601][foo=bar]"
+    )
+    assert_equal(neg0_proj.timestamp(), z_proj.timestamp())
+    assert_equal(neg0_proj.hour(), 8)
+
+    # RFC 9557 §3.1: critical recognized tag accepted; critical unknown tag rejected
+    var crit_ok = ZonedDateTime.parse_rfc9557(
+        "2026-07-15T08:00:00-04:00[!America/New_York][!u-ca=iso8601]"
+    )
+    assert_equal(crit_ok.timestamp(), z_proj.timestamp())
+
+    var crit_bad = False
+    try:
+        _ = ZonedDateTime.parse_rfc9557(
+            "2026-07-15T08:00:00-04:00[America/New_York][!u-ca=hebrew]"
+        )
+    except:
+        crit_bad = True
+    assert_true(crit_bad)
+
+    var crit_unknown = False
+    try:
+        _ = ZonedDateTime.parse_rfc9557(
+            "2026-07-15T08:00:00-04:00[America/New_York][!x-custom=1]"
+        )
+    except:
+        crit_unknown = True
+    assert_true(crit_unknown)
+
+    # Inconsistent explicit numeric offset in IXDTF raises
     var bad_off = False
     try:
         _ = ZonedDateTime.parse_rfc9557(
@@ -342,11 +426,44 @@ def test_path_traversal_rejected() raises:
     bad_names.append("America/../../etc/passwd")
     bad_names.append("/etc/passwd")
     bad_names.append("America\\New_York")
+    bad_names.append("./UTC")
+    bad_names.append("America//New_York")
+    bad_names.append("America/New_York/")
+    bad_names.append("America/New York")
 
     for i in range(len(bad_names)):
         var raised = False
         try:
             _ = TimeZone.load(bad_names[i])
+        except:
+            raised = True
+        assert_true(raised)
+
+
+def test_adversarial_posix_and_rfc9557() raises:
+    # Adversarial: POSIX TZ offsets beyond ±23:59:59 MUST raise (Offset invariant)
+    var bad_posix = List[String]()
+    bad_posix.append("BAD+24:00")
+    bad_posix.append("BAD-24:00")
+    bad_posix.append(
+        "BAD-23:30DST,M3.2.0,M11.1.0"
+    )  # dst_offset = +24:30 > 86399
+    for i in range(len(bad_posix)):
+        var raised = False
+        try:
+            _ = PosixTzRule.parse(bad_posix[i])
+        except:
+            raised = True
+        assert_true(raised)
+
+    # Adversarial: RFC 9557 §3.1 bracketed numeric offset must be strictly ±HH:MM
+    var bad_ixdtf = List[String]()
+    bad_ixdtf.append("2026-07-04T12:00:00Z[+0530]")
+    bad_ixdtf.append("2026-07-04T12:00:00Z[+05:30:00]")
+    for i in range(len(bad_ixdtf)):
+        var raised = False
+        try:
+            _ = ZonedDateTime.parse_rfc9557(bad_ixdtf[i])
         except:
             raised = True
         assert_true(raised)
@@ -360,4 +477,5 @@ def main() raises:
     test_dst_gap_and_fold_disambiguation()
     test_physical_vs_civil_dst_arithmetic_and_rfc9557()
     test_path_traversal_rejected()
+    test_adversarial_posix_and_rfc9557()
     print("All timezone & ZonedDateTime tests passed.")

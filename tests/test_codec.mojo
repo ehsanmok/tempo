@@ -64,7 +64,7 @@ def test_rfc3339_and_iso8601_valid_vectors() raises:
         1,
     )
 
-    # Leap day & leap second (clamped to 23:59:59 per POSIX)
+    # Leap day & RFC 3339 §5.6 leap second (only valid at 23:59:60 UTC)
     assert_equal(
         Timestamp.parse_rfc3339("2024-02-29T12:00:00Z").format_iso8601(),
         "2024-02-29T12:00:00Z",
@@ -73,6 +73,13 @@ def test_rfc3339_and_iso8601_valid_vectors() raises:
         Timestamp.parse_rfc3339("2016-12-31T23:59:60Z").format_iso8601(),
         "2016-12-31T23:59:59Z",
     )
+    assert_equal(
+        Timestamp.parse_rfc3339("2016-12-31T18:59:60-05:00").format_iso8601(),
+        "2016-12-31T23:59:59Z",
+    )
+    # Invalid leap seconds (not 23:59 UTC) must be rejected
+    assert_false(Bool(Timestamp.try_parse_rfc3339("2016-12-31T12:34:60Z")))
+    assert_false(Bool(Timestamp.try_parse_rfc3339("2016-12-31T23:59:60-05:00")))
 
     # Zero-cost comptime parsing
     comptime LAUNCH = Timestamp.parse_comptime["2026-12-21T00:00:00Z"]()
@@ -132,6 +139,21 @@ def test_http_date_and_rfc2822() raises:
 
     var t_pst = Timestamp.parse_rfc2822("Mon, 06 Apr 2026 06:30:00 PST")
     assert_equal(t_pst.format_iso8601(), "2026-04-06T14:30:00Z")
+
+    # RFC 5322 §3.3 optional seconds, trailing comment, military obs-zone
+    var t_nosec = Timestamp.parse_rfc2822("Mon, 06 Apr 2026 10:30 -0400 (EDT)")
+    assert_equal(t_nosec.format_iso8601(), "2026-04-06T14:30:00Z")
+
+    var t_mil = Timestamp.parse_rfc2822("06 Apr 2026 14:30:00 Z (UTC)")
+    assert_equal(t_mil.format_iso8601(), "2026-04-06T14:30:00Z")
+
+    # Strict RFC 9110 §5.6.7 HTTP-date requires literal GMT (rejects -0400 / EDT)
+    assert_false(
+        Bool(Timestamp.try_parse_http_date("Mon, 06 Apr 2026 10:30:00 -0400"))
+    )
+    assert_false(
+        Bool(Timestamp.try_parse_http_date("Mon, 06 Apr 2026 10:30:00 EDT"))
+    )
 
     # Non-raising try_parse_http_date
     assert_false(Bool(Timestamp.try_parse_http_date("not a date")))

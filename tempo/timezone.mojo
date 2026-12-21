@@ -82,21 +82,42 @@ struct Disambiguation(Copyable, Equatable, ImplicitlyCopyable, Movable):
 
 
 def _validate_iana_name(name: StringSpan) raises:
-    """Reject empty names, leading `/`, NUL bytes, and `..` traversal."""
+    """Reject empty names, traversal (`..`, `.`), non-IANA chars, and bad slashes.
+    """
     var b = name.as_bytes()
     var n = len(b)
-    if n == 0:
-        raise Error("tempo: empty IANA timezone name")
-    if b[0] == 47:  # '/'
+    if n == 0 or n > 255:
+        raise Error("tempo: invalid IANA timezone name length")
+    if b[0] == 47 or b[0] == 46 or b[n - 1] == 47:  # '/', '.'
         raise Error(
-            "tempo: IANA timezone name must not start with '/': " + String(name)
+            "tempo: IANA timezone name has invalid leading/trailing char: "
+            + String(name)
         )
     for i in range(n):
-        if b[i] == 0:
-            raise Error("tempo: IANA timezone name contains NUL byte")
-        if b[i] == 46 and i + 1 < n and b[i + 1] == 46:  # ".."
+        var c = b[i]
+        var ok = (
+            (c >= 65 and c <= 90)
+            or (c >= 97 and c <= 122)
+            or (c >= 48 and c <= 57)
+            or c == 47  # '/'
+            or c == 95  # '_'
+            or c == 45  # '-'
+            or c == 43  # '+'
+            or c == 46  # '.'
+        )
+        if not ok:
+            raise Error(
+                "tempo: IANA timezone name contains illegal character: "
+                + String(name)
+            )
+        if c == 46 and i + 1 < n and b[i + 1] == 46:  # ".."
             raise Error(
                 "tempo: IANA timezone name must not contain '..': "
+                + String(name)
+            )
+        if c == 47 and i + 1 < n and (b[i + 1] == 47 or b[i + 1] == 46):
+            raise Error(
+                "tempo: IANA timezone name contains invalid path segment: "
                 + String(name)
             )
 
@@ -509,7 +530,12 @@ struct ZonedDateTime(
 
     @staticmethod
     def parse_rfc9557(s: StringSpan) raises -> ZonedDateTime:
-        """Parse an RFC 9557 IXDTF string (`"2026-07-04T12:00:00-04:00[America/New_York]"`).
+        """Parse an RFC 9557 IXDTF string.
+
+        Supports timezone annotations (`[America/New_York]`, `[!America/New_York]`,
+        `[+05:30]`), RFC 9557 §4.3 `Z` / `-00:00` instant-to-zone projection,
+        and trailing suffix tags (`[u-ca=iso8601]`, ignoring unknown non-critical
+        tags `[k=v]` and rejecting unknown critical tags `[!k=v]`).
         """
         var b = s.as_bytes()
         var n = len(b)
@@ -526,33 +552,183 @@ struct ZonedDateTime(
             var tz = TimeZone.utc() if off.is_utc() else TimeZone.fixed(off)
             return ZonedDateTime.from_timestamp(ts, tz)
 
-        if b[n - 1] != 93 or bracket_open + 2 > n:  # ']'
-            raise Error(
-                "tempo: malformed '[Zone]' bracket annotation in RFC 9557: "
-                + String(s)
-            )
         var ts_part = StringSpan(
             unsafe_from_utf8=Span(
                 unsafe_ptr=b.unsafe_ptr(), length=bracket_open
             )
         )
-        var tz_name = StringSpan(
-            unsafe_from_utf8=Span(
-                unsafe_ptr=b.unsafe_ptr().unsafe_offset(bracket_open + 1),
-                length=n - bracket_open - 2,
-            )
-        )
         var res = parse_rfc3339_checked(ts_part, require_tz=True)
         var ts = Timestamp._from_normalized(res[0], res[1])
         var parsed_off = Offset._unchecked(res[2])
-        var tz = TimeZone.load(tz_name)
+
+        # RFC 9557 §4.3: 'Z'/'z' and '-00:00' denote UTC instant with no
+        # conflicting local offset claim; explicit numeric offsets must agree.
+        var last_ts_byte = b[bracket_open - 1]
+        var is_utc_designator = last_ts_byte == 90 or last_ts_byte == 122
+        var is_neg_zero = (
+            bracket_open >= 6
+            and b[bracket_open - 6] == 45  # '-'
+            and b[bracket_open - 5] == 48
+            and b[bracket_open - 4] == 48
+            and b[bracket_open - 3] == 58
+            and b[bracket_open - 2] == 48
+            and b[bracket_open - 1] == 48
+        )
+        var must_match_offset = not (is_utc_designator or is_neg_zero)
+
+        # Parse one or more bracketed RFC 9557 annotations:
+        # optional [(!)tz-name | (!)±HH:MM] followed by zero or more [(!)key=val].
+        var pos = bracket_open
+        var has_tz = False
+        var tz = TimeZone.utc() if parsed_off.is_utc() else TimeZone.fixed(
+            parsed_off
+        )
+        var saw_suffix_tag = False
+
+        while pos < n:
+            if b[pos] != 91:  # '['
+                raise Error(
+                    "tempo: unexpected characters between RFC 9557 brackets: "
+                    + String(s)
+                )
+            var close = pos + 1
+            while close < n and b[close] != 93 and b[close] != 91:
+                close += 1
+            if close >= n or b[close] != 93:  # ']'
+                raise Error(
+                    "tempo: unclosed '[' bracket in RFC 9557: " + String(s)
+                )
+            var inner_start = pos + 1
+            var inner_len = close - inner_start
+            if inner_len == 0:
+                raise Error("tempo: empty '[]' annotation in RFC 9557")
+
+            var critical = False
+            if b[inner_start] == 33:  # '!'
+                critical = True
+                inner_start += 1
+                inner_len -= 1
+                if inner_len == 0:
+                    raise Error("tempo: empty '[!]' annotation in RFC 9557")
+
+            # Check if this bracket is a key=value suffix tag.
+            var eq_pos = -1
+            for k in range(inner_start, close):
+                if b[k] == 61:  # '='
+                    eq_pos = k
+                    break
+
+            if eq_pos < 0:
+                # Timezone annotation: must appear at most once and before tags.
+                if has_tz or saw_suffix_tag:
+                    raise Error(
+                        "tempo: duplicate or misplaced RFC 9557 timezone"
+                        " annotation"
+                    )
+                var tz_span = StringSpan(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=b.unsafe_ptr().unsafe_offset(inner_start),
+                        length=inner_len,
+                    )
+                )
+                if b[inner_start] == 43 or b[inner_start] == 45:
+                    # RFC 9557 §3.1: time-numoffset is strictly 6 bytes ±HH:MM
+                    if inner_len != 6 or b[inner_start + 3] != 58:
+                        raise Error(
+                            "tempo: RFC 9557 numeric zone offset must be"
+                            " ±HH:MM: "
+                            + String(tz_span)
+                        )
+                    tz = TimeZone.fixed(Offset.parse(tz_span))
+                else:
+                    tz = TimeZone.load(tz_span)
+                has_tz = True
+            else:
+                saw_suffix_tag = True
+                var key_len = eq_pos - inner_start
+                var val_start = eq_pos + 1
+                var val_len = close - val_start
+                if key_len == 0 or val_len == 0:
+                    raise Error(
+                        "tempo: malformed RFC 9557 suffix tag in: " + String(s)
+                    )
+                # Validate RFC 9557 tag key: [a-z_][a-z0-9_-]*
+                var k0 = b[inner_start]
+                if not ((k0 >= 97 and k0 <= 122) or k0 == 95):
+                    raise Error(
+                        "tempo: invalid RFC 9557 tag key in: " + String(s)
+                    )
+                for k in range(inner_start + 1, eq_pos):
+                    var kc = b[k]
+                    if not (
+                        (kc >= 97 and kc <= 122)
+                        or (kc >= 48 and kc <= 57)
+                        or kc == 95
+                        or kc == 45
+                    ):
+                        raise Error(
+                            "tempo: invalid RFC 9557 tag key char in: "
+                            + String(s)
+                        )
+                # Validate RFC 9557 tag value: [A-Za-z0-9]+ ( '-' [A-Za-z0-9]+ )*
+                var prev_dash = True
+                for k in range(val_start, close):
+                    var vc = b[k]
+                    var is_alnum = (
+                        (vc >= 65 and vc <= 90)
+                        or (vc >= 97 and vc <= 122)
+                        or (vc >= 48 and vc <= 57)
+                    )
+                    if is_alnum:
+                        prev_dash = False
+                    elif vc == 45 and not prev_dash:
+                        prev_dash = True
+                    else:
+                        raise Error(
+                            "tempo: invalid RFC 9557 tag value in: " + String(s)
+                        )
+                if prev_dash:
+                    raise Error(
+                        "tempo: trailing '-' in RFC 9557 tag value: "
+                        + String(s)
+                    )
+
+                if critical:
+                    var key_str = StringSpan(
+                        unsafe_from_utf8=Span(
+                            unsafe_ptr=b.unsafe_ptr().unsafe_offset(
+                                inner_start
+                            ),
+                            length=key_len,
+                        )
+                    )
+                    var val_str = StringSpan(
+                        unsafe_from_utf8=Span(
+                            unsafe_ptr=b.unsafe_ptr().unsafe_offset(val_start),
+                            length=val_len,
+                        )
+                    )
+                    if not (
+                        key_str == "u-ca"
+                        and (val_str == "iso8601" or val_str == "gregory")
+                    ):
+                        raise Error(
+                            "tempo: unsupported critical RFC 9557 tag '[!"
+                            + String(key_str)
+                            + "="
+                            + String(val_str)
+                            + "]'"
+                        )
+
+            pos = close + 1
+
         var info = tz.info_at(ts)
-        if info.offset != parsed_off:
+        if has_tz and must_match_offset and info.offset != parsed_off:
             raise Error(
                 "tempo: RFC 9557 offset "
                 + String(parsed_off)
                 + " conflicts with "
-                + String(tz_name)
+                + tz.name()
                 + " offset "
                 + String(info.offset)
                 + " at "

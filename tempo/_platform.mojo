@@ -140,32 +140,21 @@ def get_env(name: StringSpan) -> Optional[String]:
 
 
 def read_file_bytes(path: StringSpan) raises -> List[UInt8]:
-    """Read an entire file into a `List[UInt8]` using POSIX `open`/`read`/`close`.
+    """Read an entire file into a `List[UInt8]` bounded by `_MAX_ZONE_FILE_BYTES`.
     """
-    var c_path = _to_cstr(path)
-    var fd = external_call["open", Int32](c_path.unsafe_ptr(), Int32(0))
-    if fd < 0:
-        raise Error("tempo: unable to open file: " + String(path))
-
     var out = List[UInt8](capacity=4096)
-    var chunk = Array[UInt8, 4096](uninitialized=True)
-    while True:
-        var n = external_call["read", Int64](
-            fd, chunk.unsafe_ptr(), Int64(4096)
-        )
-        if n < 0:
-            _ = external_call["close", Int32](fd)
-            raise Error("tempo: error reading file: " + String(path))
-        if n == 0:
-            break
-        var count = Int(n)
-        if len(out) + count > _MAX_ZONE_FILE_BYTES:
-            _ = external_call["close", Int32](fd)
-            raise Error("tempo: zone file exceeds size limit: " + String(path))
-        for i in range(count):
-            out.append(chunk[i])
-
-    _ = external_call["close", Int32](fd)
+    with open(String(path), "r") as f:
+        while True:
+            var chunk = f.read_bytes(4096)
+            var count = len(chunk)
+            if count == 0:
+                break
+            if len(out) + count > _MAX_ZONE_FILE_BYTES:
+                raise Error(
+                    "tempo: zone file exceeds size limit: " + String(path)
+                )
+            for i in range(count):
+                out.append(chunk[i])
     return out^
 
 

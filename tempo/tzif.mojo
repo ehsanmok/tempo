@@ -133,6 +133,11 @@ struct PosixTzRule(Copyable, Movable):
         var posix_std = _parse_tz_offset(b, pos, allow_wide=False)
         # POSIX sign is inverted relative to ISO 8601 (positive = west of UTC).
         rule.std_offset = -posix_std
+        if rule.std_offset < -86399 or rule.std_offset > 86399:
+            raise Error(
+                "tempo: POSIX TZ std offset out of [-86399, 86399]: "
+                + String(spec)
+            )
         rule.valid = True
 
         if pos == n:
@@ -144,6 +149,11 @@ struct PosixTzRule(Copyable, Movable):
             rule.dst_offset = -posix_dst
         else:
             rule.dst_offset = rule.std_offset + 3600
+        if rule.dst_offset < -86399 or rule.dst_offset > 86399:
+            raise Error(
+                "tempo: POSIX TZ dst offset out of [-86399, 86399]: "
+                + String(spec)
+            )
 
         if pos >= n or b[pos] != 44:
             raise Error(
@@ -409,6 +419,9 @@ struct TzifData(Copyable, Movable):
             raise Error("tempo: invalid TZif magic header")
 
         var version = data[4]
+        if version != 0 and version != 50 and version != 51:  # 0x00, '2', '3'
+            raise Error("tempo: unsupported TZif version byte")
+
         var isutcnt = Int(_be_u32(data, 20))
         var isstdcnt = Int(_be_u32(data, 24))
         var leapcnt = Int(_be_u32(data, 28))
@@ -416,7 +429,18 @@ struct TzifData(Copyable, Movable):
         var typecnt = Int(_be_u32(data, 36))
         var charcnt = Int(_be_u32(data, 40))
 
-        var use_64 = version >= 50  # '2', '3', '4'
+        # Overflow guard before v1_size multiplication / addition.
+        if (
+            isutcnt > n
+            or isstdcnt > n
+            or leapcnt > n
+            or timecnt > n
+            or typecnt > n
+            or charcnt > n
+        ):
+            raise Error("tempo: TZif v1 header counts exceed payload length")
+
+        var use_64 = version >= 50  # '2', '3'
         var block_start = 44
         if use_64:
             var v1_size = (
@@ -428,7 +452,7 @@ struct TzifData(Copyable, Movable):
                 + isstdcnt
                 + isutcnt
             )
-            if v1_size + 44 > n:
+            if v1_size < 44 or v1_size + 44 > n:
                 raise Error("tempo: truncated TZif v2/v3 second header")
             if (
                 data[v1_size] != 84
@@ -437,6 +461,8 @@ struct TzifData(Copyable, Movable):
                 or data[v1_size + 3] != 102
             ):
                 raise Error("tempo: invalid TZif v2/v3 second magic header")
+            if data[v1_size + 4] != version:
+                raise Error("tempo: mismatched TZif v2/v3 second version byte")
             isutcnt = Int(_be_u32(data, v1_size + 20))
             isstdcnt = Int(_be_u32(data, v1_size + 24))
             leapcnt = Int(_be_u32(data, v1_size + 28))
@@ -445,8 +471,24 @@ struct TzifData(Copyable, Movable):
             charcnt = Int(_be_u32(data, v1_size + 40))
             block_start = v1_size + 44
 
-        if typecnt == 0:
-            raise Error("tempo: TZif file declares zero local time types")
+            if (
+                isutcnt > n
+                or isstdcnt > n
+                or leapcnt > n
+                or timecnt > n
+                or typecnt > n
+                or charcnt > n
+            ):
+                raise Error(
+                    "tempo: TZif v2/v3 header counts exceed payload length"
+                )
+
+        if typecnt == 0 or charcnt == 0:
+            raise Error("tempo: TZif file declares zero local time types/chars")
+        if isstdcnt != 0 and isstdcnt != typecnt:
+            raise Error("tempo: TZif isstdcnt must be 0 or typecnt (RFC 8536)")
+        if isutcnt != 0 and isutcnt != typecnt:
+            raise Error("tempo: TZif isutcnt must be 0 or typecnt (RFC 8536)")
 
         var time_elem_size = 8 if use_64 else 4
         var leap_elem_size = 12 if use_64 else 8
@@ -459,7 +501,7 @@ struct TzifData(Copyable, Movable):
             leap_off + leapcnt * leap_elem_size + isstdcnt + isutcnt
         )
 
-        if footer_off > n:
+        if footer_off < block_start or footer_off > n:
             raise Error("tempo: truncated TZif data block")
 
         var tz = TzifData()
@@ -467,12 +509,19 @@ struct TzifData(Copyable, Movable):
         tz.type_indices = List[UInt8](capacity=timecnt)
         tz.types = List[_LocalTimeType](capacity=typecnt)
 
+        var prev_t: Int64 = 0
         for i in range(timecnt):
             var t: Int64
             if use_64:
                 t = _be_i64(data, trans_off + i * 8)
             else:
                 t = Int64(_be_i32(data, trans_off + i * 4))
+            if i > 0 and t <= prev_t:
+                raise Error(
+                    "tempo: TZif transitions must be strictly ascending (RFC"
+                    " 8536)"
+                )
+            prev_t = t
             tz.transitions.append(t)
             var tidx = data[idx_off + i]
             if Int(tidx) >= typecnt:
@@ -482,7 +531,14 @@ struct TzifData(Copyable, Movable):
         for i in range(typecnt):
             var base = types_off + i * 6
             var utoff = _be_i32(data, base)
-            var is_dst = data[base + 4] != 0
+            if utoff < -86399 or utoff > 86399:
+                raise Error(
+                    "tempo: TZif utoff out of valid Offset range ±23:59:59"
+                )
+            var dst_byte = data[base + 4]
+            if dst_byte > 1:
+                raise Error("tempo: TZif isdst byte must be 0 or 1 (RFC 8536)")
+            var is_dst = dst_byte == 1
             var desig = Int(data[base + 5])
             if desig >= charcnt:
                 raise Error("tempo: TZif designation index out of bounds")
@@ -506,6 +562,11 @@ struct TzifData(Copyable, Movable):
             var fend = fstart
             while fend < n and data[fend] != 10:
                 fend += 1
+            if fend >= n or data[fend] != 10:
+                raise Error(
+                    "tempo: unterminated POSIX TZ footer in TZif (RFC 8536"
+                    " §3.3)"
+                )
             if fend > fstart:
                 var footer_span = StringSpan(
                     unsafe_from_utf8=Span(

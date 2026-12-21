@@ -269,9 +269,9 @@ struct Timestamp(
 
     @staticmethod
     def parse_http_date(s: StringSpan) raises -> Timestamp:
-        """Parse an RFC 9110 HTTP-date (IMF-fixdate, obsolete RFC 850, or asctime).
+        """Parse an RFC 9110 §5.6.7 HTTP-date (IMF-fixdate, RFC 850, or asctime).
         """
-        var res = parse_http_or_rfc2822(s)
+        var res = parse_http_or_rfc2822(s, strict_http=True)
         return Timestamp._from_normalized(res[0], 0)
 
     @staticmethod

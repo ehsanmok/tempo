@@ -210,6 +210,45 @@ def test_iso8601_duration() raises:
     assert_true(bad2)
 
 
+def test_adversarial_overflow_and_int64_min() raises:
+    # Adversarial: huge digit strings and Int64 overflow MUST raise, not wrap!
+    var bad_inputs = List[String]()
+    bad_inputs.append("9223372036854775808s")
+    bad_inputs.append("-9223372036854775809s")
+    bad_inputs.append("9999999999999999999999999999999999999999s")
+    bad_inputs.append("99999999999999999w")
+    bad_inputs.append("9223372036854775807s1s")
+    for i in range(len(bad_inputs)):
+        var raised = False
+        try:
+            _ = Duration.parse(bad_inputs[i])
+        except:
+            raised = True
+        assert_true(raised)
+
+    var bad_iso = List[String]()
+    bad_iso.append("PT9223372036854775808S")
+    bad_iso.append("P999999999999999999W")
+    bad_iso.append("PT99999999999999999999999999999999999999S")
+    for i in range(len(bad_iso)):
+        var raised = False
+        try:
+            _ = Duration.parse_iso8601(bad_iso[i])
+        except:
+            raised = True
+        assert_true(raised)
+
+    # Boundary: exact Int64.MAX seconds succeeds
+    var max_d = Duration.parse("9223372036854775807s")
+    assert_equal(max_d.secs(), Int64(9_223_372_036_854_775_807))
+
+    # Adversarial: Int64.MIN minutes/hours/days must not overflow `-s`
+    var min_d = Duration(Int64(-9_223_372_036_854_775_807) - Int64(1), 0)
+    assert_equal(min_d.minutes(), Int64(-153_722_867_280_912_930))
+    assert_equal(min_d.hours(), Int64(-2_562_047_788_015_215))
+    assert_equal(min_d.days(), Int64(-106_751_991_167_300))
+
+
 def main() raises:
     test_construction_and_factories()
     test_negative_normalization_and_truncation()
@@ -218,4 +257,5 @@ def main() raises:
     test_formatting()
     test_compact_parse_and_comptime()
     test_iso8601_duration()
+    test_adversarial_overflow_and_int64_min()
     print("All duration tests passed.")
