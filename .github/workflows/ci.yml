@@ -54,3 +54,28 @@ jobs:
 
       - name: Check formatting
         run: pixi run format-check
+
+  formal:
+    name: Formal Verification (Lean 4 + Difftest)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Pixi
+        uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          pixi-version: v0.83.0
+          environments: default
+          cache: false
+          post-cleanup: false
+
+      - name: Install Lean 4 (elan)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$(cat formal/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Run Lean 4 soundness, axiom audit, anchor check, and spec.lock guard
+        run: pixi run formal-check
+
+      - name: Run Lean-vs-Mojo differential tests
+        run: pixi run formal-difftest

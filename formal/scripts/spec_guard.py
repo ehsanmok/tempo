@@ -188,8 +188,8 @@ def main():
         print(f"({len(new_thm)} new theorem(s) not yet locked; fine, they only add claims)")
     if changed or gone or new_spec:
         print(
-            "\nspec_guard: a theorem statement or spec definition changed. Review it and run "
-            "`pixi run formal-spec-lock`.",
+            "\nspec_guard: a theorem statement or spec definition changed. If the change is intended,\n"
+            "a human reviews it and runs `pixi run formal-spec-lock`. Agents must not.",
             file=sys.stderr,
         )
         return 1

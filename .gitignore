@@ -5,6 +5,9 @@
 .pixi/*
 !.pixi/config.toml
 *.lock
+# formal/spec.lock fingerprints the Lean theorem statements and specs; the
+# formal-drift pre-commit hook checks changes against it.
+!formal/spec.lock
 
 # Build outputs
 target/
@@ -15,5 +18,9 @@ __pycache__/
 *.mojopkg
 
 # Editor / agent state
-.cursor/
+.cursor/*
+!.cursor/rules
+!.cursor/hooks.json
+.claude/*
+!.claude/settings.json
 .agents/

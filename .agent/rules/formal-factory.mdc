@@ -1,0 +1,22 @@
+---
+description: Formal verification first (FV is source of truth) and spec-lock discipline for tempo
+alwaysApply: true
+---
+
+# Formal Verification First (`formal/`)
+
+Lean 4 specifications and theorems under `formal/Tempo/` are the **source of truth** for `tempo`'s calendar, duration/timestamp arithmetic, RFC 3339, RFC 9557, RFC 9110 / RFC 5322, RFC 8536 TZif, and DST disambiguation logic.
+
+## Workflow (FV First, Impl Second)
+
+1. **Before changing `tempo/` code**, check which Lean models mirror it:
+   `python3 formal/scripts/anchors.py who-models tempo/<file>.mojo:<line>`
+2. **Spec & proof first**: verify that any behavioral change satisfies the RFC specification in `formal/Tempo/` and passes `lake build` before aligning the Mojo implementation.
+3. **Implementation aligns to FV**: when a proof fails or `formal/difftest/run.py` reports a drift mismatch between the Lean oracle and Mojo, treat it as a bug in the Mojo implementation unless the RFC itself says otherwise — fix Mojo, add a regression test in `tests/`, and verify `pixi run formal-difftest` reports 0 mismatches.
+4. **Refresh anchors last**: run `python3 formal/scripts/anchors.py refresh --stale` only after the Lean model, proofs (`lake build`), and Mojo implementation all agree.
+
+## Hard Rules
+
+- **Never weaken a claim or re-lock specs.** Do not edit theorem statements, `[spec]` / `*Spec*` / `Prop`-valued spec definitions, or `formal/spec.lock`. Never run `pixi run formal-spec-lock` or `formal/scripts/spec_guard.py --lock` — re-locking `formal/spec.lock` is a human sign-off only.
+- **Zero `sorry`, `admit`, user `axiom`, or `native_decide`.**
+- **Do not bypass the `formal-drift` pre-commit hook** (`FORMAL_SKIP=1`, `git commit --no-verify`) without explicit user approval.

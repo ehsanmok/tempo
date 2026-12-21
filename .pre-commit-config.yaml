@@ -14,3 +14,13 @@ repos:
         language: system
         types_or: [file]
         files: \.mojo$
+      - id: formal-drift
+        name: Formal drift gate (Lean anchors, spec guard, difftest)
+        # Blocks a commit that changes Mojo code a pinned Lean model mirrors
+        # without refreshing the model, or modifies a locked spec/theorem
+        # statement; see formal/scripts/precommit.sh.
+        # Bypass with a reason: FORMAL_SKIP=1 git commit ...
+        entry: pixi run formal-precommit
+        language: system
+        pass_filenames: false
+        files: ^(tempo|formal)/
