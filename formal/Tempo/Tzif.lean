@@ -16,7 +16,7 @@ and `_DstDateRule.transition_local_secs`:
   * POSIX TZ DST rule evaluation (`Mm.w.d`, `Jn`, `n`) for both northern
     and southern hemispheres.
 
-mirrors tempo/tzif.mojo#TzifData.parse+TzifData.resolve+PosixTzRule.resolve+_DstDateRule.transition_local_secs sha=ed86630c0d64 at=69d84cc4
+mirrors tempo/tzif.mojo#TzifData.parse+TzifData.resolve+PosixTzRule.resolve+_DstDateRule.transition_local_secs sha=3d63e37f5371 at=22965392
 -/
 namespace Tempo.Tzif
 
@@ -139,6 +139,7 @@ private def parseTzifBlock (b : Bytes) (version blockStart : Nat) (use64 : Bool)
       let charOff := typeOff + typecnt * 6
       let footerOff := charOff + charcnt + leap * leapSize + isstd + isut
       if footerOff > n then none
+      else if byteAt b (charOff + charcnt - 1) != some 0 then none
       else
         match (if use64 then readTransitions64 b dataStart timecnt
                else readTransitions32 b dataStart timecnt) with
@@ -411,6 +412,7 @@ private theorem parseTzifBlock_valid (b : Bytes) (version blockStart : Nat) (use
   cases use64
   · simp only [Bool.false_eq_true, ite_false] at h
     split at h; · cases h
+    split at h; · cases h
     split at h <;> try cases h
     rename_i transitions htr
     split at h; · cases h
@@ -427,6 +429,7 @@ private theorem parseTzifBlock_valid (b : Bytes) (version blockStart : Nat) (use
     refine ⟨hver, by dsimp only; omega, by dsimp only; omega, isStrictlyAscendingBool_sound transitions hasc_true, ?_, hty_p.2⟩
     intro idx hidx; dsimp only at *; have := hti_p.2 idx hidx; omega
   · simp only [ite_true] at h
+    split at h; · cases h
     split at h; · cases h
     split at h <;> try cases h
     rename_i transitions htr

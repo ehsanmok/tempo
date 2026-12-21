@@ -12,7 +12,7 @@ Formal specification and anchored implementation model of
     American and single-letter military `obs-zone` (`A`–`Z` except `J`),
   * Machine-checked IMF-fixdate format-parse round-trip theorem.
 
-mirrors tempo/_codec.mojo#parse_http_or_rfc2822+format_http_date_buf sha=1c4bb6c0c353 at=69d84cc4
+mirrors tempo/_codec.mojo#parse_http_or_rfc2822+format_http_date_buf sha=2c3a9da44c50 at=22965392
 -/
 namespace Tempo.HttpDate
 
@@ -67,15 +67,23 @@ def monthAbbrevBytes (mo : Nat) : Bytes :=
   | 11 => asciiBytes "Nov"
   | _ => asciiBytes "Dec"
 
+private def isWs (c : UInt8) : Bool := c == 32 || c == 9
+
 private def skipSpaces (b : Bytes) (pos : Nat) : Nat :=
   let rec go (i : Nat) (fuel : Nat) : Nat :=
     match fuel with
     | 0 => i
     | f + 1 =>
       match byteAt b i with
-      | some 32 | some 9 => go (i + 1) f
-      | _ => i
+      | some c => if isWs c then go (i + 1) f else i
+      | none => i
   go pos (b.length - pos)
+
+/-- Require at least one ASCII space or tab at `pos`, returning the position after it. -/
+private def requireSpaces (b : Bytes) (pos : Nat) : Option Nat :=
+  match byteAt b pos with
+  | some c => if isWs c then some (skipSpaces b (pos + 1)) else none
+  | none => none
 
 private def readInt (b : Bytes) (pos maxDigits : Nat) : Nat × Nat × Nat :=
   let rec go (i acc cnt fuel : Nat) : Nat × Nat × Nat :=
@@ -172,13 +180,35 @@ def parseRfc5322Tz (b : Bytes) (pos : Nat) (strictHttp : Bool) : Option Int := d
           if pEnd == n then some 0 else none
         else none
 
+/-- [spec] Validate a 3-letter weekday abbreviation (`Mon`..`Sun`) per RFC 9110 §5.6.7 / RFC 5322 §3.3. -/
+def validShortWeekdaySpec (b : Bytes) (pos : Nat) : Bool :=
+  matchCi3 b pos 109 111 110 || -- mon
+  matchCi3 b pos 116 117 101 || -- tue
+  matchCi3 b pos 119 101 100 || -- wed
+  matchCi3 b pos 116 104 117 || -- thu
+  matchCi3 b pos 102 114 105 || -- fri
+  matchCi3 b pos 115 97 116  || -- sat
+  matchCi3 b pos 115 117 110    -- sun
+
+/-- [spec] Validate an RFC 850 full weekday name (`Monday`..`Sunday`) or 3-letter abbreviation. -/
+def validWeekdayTokenSpec (tok : Bytes) : Bool :=
+  let lo := tok.map toLowerAscii
+  lo == asciiBytes "mon" || lo == asciiBytes "tue" || lo == asciiBytes "wed" ||
+  lo == asciiBytes "thu" || lo == asciiBytes "fri" || lo == asciiBytes "sat" ||
+  lo == asciiBytes "sun" ||
+  lo == asciiBytes "monday" || lo == asciiBytes "tuesday" ||
+  lo == asciiBytes "wednesday" || lo == asciiBytes "thursday" ||
+  lo == asciiBytes "friday" || lo == asciiBytes "saturday" ||
+  lo == asciiBytes "sunday"
+
 /-- Impl model of `tempo/_codec.mojo#parse_http_or_rfc2822`. -/
 def parseHttpOrRfc5322Impl (b : Bytes) (strictHttp : Bool) : Option ParsedHttpDate := do
   let n := b.length
   let pos0 := skipSpaces b 0
   if pos0 ≥ n then none
   -- Canonical 29-byte IMF-fixdate fast path
-  if n == 29 && byteAt b 3 == some 44 && byteAt b 4 == some 32 &&
+  if n == 29 && validShortWeekdaySpec b 0 &&
+     byteAt b 3 == some 44 && byteAt b 4 == some 32 &&
      byteAt b 7 == some 32 && byteAt b 11 == some 32 && byteAt b 16 == some 32 &&
      byteAt b 19 == some 58 && byteAt b 22 == some 58 && byteAt b 25 == some 32 &&
      byteAt b 26 == some 71 && byteAt b 27 == some 77 && byteAt b 28 == some 84 then
@@ -195,39 +225,40 @@ def parseHttpOrRfc5322Impl (b : Bytes) (strictHttp : Bool) : Option ParsedHttpDa
       Int.ofNat (h * 3600 + mi * 60 + clamped)
     some ⟨total, 0⟩
   else
-    -- Skip optional weekday prefix ("Sun, " or "Sunday, " or "Sun ")
+    -- Validate optional weekday prefix ("Sun, " or "Sunday, " or "Sun ")
     let pos ←
       match byteAt b pos0 with
       | some c =>
         if isDigit c then some pos0
         else
-          -- Scan to comma or space
+          -- Scan to comma or whitespace
           let rec scanSep (i fuel : Nat) : Option (Nat × Bool) :=
             match fuel with
             | 0 => none
             | f + 1 =>
               match byteAt b i with
               | none => none
-              | some 44 => some (skipSpaces b (i + 1), false) -- ','
-              | some 32 => some (skipSpaces b (i + 1), true)  -- ' ' (asctime)
-              | some _ => scanSep (i + 1) f
+              | some 44 => some (i, false) -- ','
+              | some c => if isWs c then some (i, true) else scanSep (i + 1) f
           match scanSep pos0 (n - pos0) with
           | none => none
-          | some (p', isAsc) =>
+          | some (sepIdx, isAsc) =>
             if isAsc then
-              -- asctime: "Nov  6 08:49:37 1994"
+              -- asctime: requires valid 3-letter weekday ("Sun Nov  6 08:49:37 1994")
+              if sepIdx != pos0 + 3 || !validShortWeekdaySpec b pos0 then none
+              let p' := skipSpaces b (sepIdx + 1)
               let mo ← parseMonthAbbrev b p'
-              let pD := skipSpaces b (p' + 3)
+              let pD ← requireSpaces b (p' + 3)
               let (pAfterD, d, dCnt) := readInt b pD 2
               if dCnt == 0 then none
-              let pH := skipSpaces b pAfterD
+              let pH ← requireSpaces b pAfterD
               let (pAfterH, h, hCnt) := readInt b pH 2
               if hCnt != 2 || byteAt b pAfterH != some 58 then none
               let (pAfterM, mi, mCnt) := readInt b (pAfterH + 1) 2
               if mCnt != 2 || byteAt b pAfterM != some 58 then none
               let (pAfterS, sec, sCnt) := readInt b (pAfterM + 1) 2
               if sCnt != 2 then none
-              let pY := skipSpaces b pAfterS
+              let pY ← requireSpaces b pAfterS
               let (pEnd, y, yCnt) := readInt b pY 4
               if yCnt != 4 || skipSpaces b pEnd != n then none
               if d < 1 || d > daysInMonthImpl (Int.ofNat y) mo || h > 23 || mi > 59 ||
@@ -236,36 +267,40 @@ def parseHttpOrRfc5322Impl (b : Bytes) (strictHttp : Bool) : Option ParsedHttpDa
               let total := ymdToDaysImpl (Int.ofNat y) mo d * SECS_PER_DAY +
                 Int.ofNat (h * 3600 + mi * 60 + clamped)
               return ⟨total, 0⟩
-            else some p'
+            else
+              -- Comma-prefixed weekday token: must be valid short or RFC 850 long day name
+              let tok := (b.drop pos0).take (sepIdx - pos0)
+              if !validWeekdayTokenSpec tok then none
+              some (skipSpaces b (sepIdx + 1))
       | none => none
     -- IMF-fixdate / RFC 850 / RFC 5322: DD[ |'-']Mon[ |'-']YY(YY) HH:MM(:SS) TZ
     let (p1, d, dCnt) := readInt b pos 2
     if dCnt == 0 || p1 ≥ n then none
-    let sep := (byteAt b p1).getD 0
-    if sep != 32 && sep != 45 then none -- ' ' or '-'
-    let pMo := if sep == 45 then p1 + 1 else skipSpaces b p1
+    let isRfc850 := byteAt b p1 == some 45
+    let pMo ← if isRfc850 then some (p1 + 1) else requireSpaces b p1
     let mo ← parseMonthAbbrev b pMo
     let pAfterMo := pMo + 3
     if pAfterMo ≥ n then none
-    let pYr := if sep == 45 then
-      if byteAt b pAfterMo == some 45 then pAfterMo + 1 else n
-    else skipSpaces b pAfterMo
+    let pYr ← if isRfc850 then
+      if byteAt b pAfterMo == some 45 then some (pAfterMo + 1) else none
+    else requireSpaces b pAfterMo
     let (pAfterYr, yRaw, yCnt) := readInt b pYr 4
     if yCnt != 2 && yCnt != 4 then none
     let y : Nat :=
       if yCnt == 2 then if yRaw < 50 then 2000 + yRaw else 1900 + yRaw
       else yRaw
-    let pH := skipSpaces b pAfterYr
+    let pH ← requireSpaces b pAfterYr
     let (pAfterH, h, hCnt) := readInt b pH 2
     if hCnt != 2 || byteAt b pAfterH != some 58 then none
     let (pAfterM, mi, mCnt) := readInt b (pAfterH + 1) 2
     if mCnt != 2 then none
-    let (pTz, sec) ←
+    let (pAfterTime, sec) ←
       if byteAt b pAfterM == some 58 then
         let (pAfterS, sVal, sCnt) := readInt b (pAfterM + 1) 2
         if sCnt != 2 then none else some (pAfterS, sVal)
       else if strictHttp then none
       else some (pAfterM, 0)
+    let pTz ← requireSpaces b pAfterTime
     if d < 1 || d > daysInMonthImpl (Int.ofNat y) mo || h > 23 || mi > 59 || sec > 60 then none
     let off ← parseRfc5322Tz b pTz strictHttp
     let clamped ←
@@ -311,7 +346,12 @@ theorem http_and_rfc5322_conformance :
       some ⟨1775485800, -14400⟩ ∧
     parseHttpOrRfc5322Impl (asciiBytes "06 Apr 2026 14:30:00 Z (UTC)") false =
       some ⟨1775485800, 0⟩ ∧
-    parseHttpOrRfc5322Impl (asciiBytes "06 Apr 2026 14:30:00 J") false = none := by
+    parseHttpOrRfc5322Impl (asciiBytes "06 Apr 2026 14:30:00 J") false = none ∧
+    parseHttpOrRfc5322Impl (asciiBytes "XXX, 06 Nov 1994 08:49:37 GMT") true = none ∧
+    parseHttpOrRfc5322Impl (asciiBytes "ZZZ Nov  6 08:49:37 1994") true = none ∧
+    parseHttpOrRfc5322Impl (asciiBytes "Foo, 06 Apr 2026 14:30:00 +0000") false = none ∧
+    parseHttpOrRfc5322Impl (asciiBytes "6Nov199408:49:37GMT") true = none ∧
+    parseHttpOrRfc5322Impl (asciiBytes "6Apr202610:00+0000") false = none := by
   decide
 
 /-- Theorem 2 (Month abbreviation bijection): `parseMonthAbbrev` recovers every

@@ -528,6 +528,13 @@ struct TzifData(Copyable, Movable):
                 raise Error("tempo: TZif transition index out of bounds")
             tz.type_indices.append(tidx)
 
+        # RFC 8536 §3.2: designation array MUST end with a NUL byte.
+        if data[chars_off + charcnt - 1] != 0:
+            raise Error(
+                "tempo: TZif designation array must be NUL-terminated (RFC"
+                " 8536 §3.2)"
+            )
+
         for i in range(typecnt):
             var base = types_off + i * 6
             var utoff = _be_i32(data, base)

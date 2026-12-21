@@ -460,6 +460,7 @@ def test_adversarial_posix_and_rfc9557() raises:
     var bad_ixdtf = List[String]()
     bad_ixdtf.append("2026-07-04T12:00:00Z[+0530]")
     bad_ixdtf.append("2026-07-04T12:00:00Z[+05:30:00]")
+    bad_ixdtf.append("2026-07-04T12:00:00+0530[+05:30]")
     for i in range(len(bad_ixdtf)):
         var raised = False
         try:
@@ -467,6 +468,41 @@ def test_adversarial_posix_and_rfc9557() raises:
         except:
             raised = True
         assert_true(raised)
+
+    # Adversarial: RFC 8536 §3.2 TZif designation array must end with NUL
+    var bad_tzif = List[UInt8](capacity=54)
+    bad_tzif.append(84)  # 'T'
+    bad_tzif.append(90)  # 'Z'
+    bad_tzif.append(105)  # 'i'
+    bad_tzif.append(102)  # 'f'
+    bad_tzif.append(0)  # v1
+    for _ in range(15):
+        bad_tzif.append(0)
+    # isut=0, isstd=0, leap=0, timecnt=0, typecnt=1, charcnt=4
+    for _ in range(16):
+        bad_tzif.append(0)
+    bad_tzif.append(0)
+    bad_tzif.append(0)
+    bad_tzif.append(0)
+    bad_tzif.append(1)
+    bad_tzif.append(0)
+    bad_tzif.append(0)
+    bad_tzif.append(0)
+    bad_tzif.append(4)
+    # 1 ttinfo: utoff=0, isdst=0, desig=0
+    for _ in range(6):
+        bad_tzif.append(0)
+    # chars = "UTCX" (missing trailing NUL)
+    bad_tzif.append(85)
+    bad_tzif.append(84)
+    bad_tzif.append(67)
+    bad_tzif.append(88)
+    var tzif_err = False
+    try:
+        _ = TzifData.parse(bad_tzif)
+    except:
+        tzif_err = True
+    assert_true(tzif_err)
 
 
 def main() raises:

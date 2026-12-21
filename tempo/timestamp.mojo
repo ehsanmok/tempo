@@ -47,7 +47,9 @@ comptime _MAX_4DIGIT_YEAR_SECS: Int64 = 253_402_300_799
 
 
 def _comptime_parse_timestamp[s: StringLiteral]() -> Timestamp:
-    var res = parse_rfc3339_fast(StringSpan(s).as_bytes(), require_tz=False)
+    var res = parse_rfc3339_fast(
+        StringSpan(s).as_bytes(), require_tz=False, allow_compact_offset=True
+    )
     debug_assert(res[3], "tempo: invalid compile-time Timestamp literal")
     return Timestamp._from_normalized(res[0], res[1])
 
@@ -230,7 +232,9 @@ struct Timestamp(
         Accepts `"YYYY-MM-DDTHH:MM:SSZ"`, fractional 1-9 digits, `±HH:MM` /
         `±HHMM` offsets, space or `T`/`t` separator, and optional missing suffix.
         """
-        var res = parse_rfc3339_checked(s, require_tz=False)
+        var res = parse_rfc3339_checked(
+            s, require_tz=False, allow_compact_offset=True
+        )
         return Timestamp._from_normalized(res[0], res[1])
 
     @staticmethod
@@ -238,7 +242,9 @@ struct Timestamp(
     def try_parse_iso8601(s: StringSpan) -> Optional[Timestamp]:
         """Parse an ISO 8601 timestamp without raising, returning `None` on error.
         """
-        var res = parse_rfc3339_fast(s.as_bytes(), require_tz=False)
+        var res = parse_rfc3339_fast(
+            s.as_bytes(), require_tz=False, allow_compact_offset=True
+        )
         if not res[3]:
             return None
         return Timestamp._from_normalized(res[0], res[1])

@@ -213,6 +213,7 @@ def gen_rfc3339_parse(r: random.Random, count: int) -> list[bytes]:
         b"2026-01-01T00:00:61Z",          # ERR sec 61
         b"2026-01-01T00:00:00Z ",         # ERR trailing space
         b"2026-01-01T00:00:00",           # ERR missing tz
+        b"2026-07-04T12:34:56+0530",      # ERR colonless ±HHMM forbidden by RFC 3339 §5.6
         b"",
     ]
     out = list(seeds)
@@ -341,6 +342,8 @@ def gen_http_date_parse(r: random.Random, count: int) -> list[bytes]:
         b"Sun, 06 Nov 1994 08:49:37 GMT (UTC)",  # ERR strict HTTP forbids comments
         b"Thu, 29 Feb 2024 12:00:00 GMT",
         b"Wed, 29 Feb 2023 12:00:00 GMT",     # ERR non-leap
+        b"XXX, 06 Nov 1994 08:49:37 GMT",     # ERR invalid weekday (RFC 9110 §5.6.7)
+        b"ZZZ Nov  6 08:49:37 1994",          # ERR invalid asctime weekday
         b"",
     ]
     out = list(seeds)
@@ -389,6 +392,7 @@ def gen_rfc5322_parse(r: random.Random, count: int) -> list[bytes]:
         b"Sat, 31 Dec 2016 12:00:60 +0000",       # ERR invalid leap second
         b"Sun, 06 Nov 1994 08:49:37 +0000 (unclosed",  # ERR
         b"Sun, 06 Nov 1994 08:49:37 +2400",       # ERR
+        b"Foo, 06 Apr 2026 14:30:00 +0000",       # ERR invalid weekday (RFC 5322 §3.3)
         b"",
     ]
     out = list(seeds)
@@ -477,13 +481,14 @@ def gen_tzif_parse_resolve(r: random.Random, count: int) -> list[bytes]:
     bad_isut = _build_tzif(50, [], [], [(0, 0, 0), (3600, 1, 4)], b"STD\x00DST\x00", isut_cnt=1)
     bad_ver4 = b"TZif4" + b"\x00" * 50
     bad_overflow = b"TZif\x00" + b"\x00" * 15 + struct.pack(">6I", 0, 0, 0, 0x40000000, 1, 1)
+    bad_unterm_chars = _build_tzif(50, [], [], [(0, 0, 0)], b"UTCX")
 
     for q in [-6000000000, 0, 999, 1000, 1500, 2000, 1700000000, 9999999999]:
         for payload in [v1_simple, v2_simple, v3_dst_first, v2_empty_trans]:
             out.append(struct.pack(">q", q) + payload)
     for payload in [
         bad_non_asc, bad_dup, bad_utoff_min, bad_utoff_hi, bad_isdst,
-        bad_desig, bad_ver_mismatch, bad_isstd, bad_isut, bad_ver4, bad_overflow, b"", b"TZif",
+        bad_desig, bad_ver_mismatch, bad_isstd, bad_isut, bad_ver4, bad_overflow, bad_unterm_chars, b"", b"TZif",
     ]:
         out.append(struct.pack(">q", 0) + payload)
 
@@ -699,9 +704,46 @@ def run_target(target: str, count: int, seed: int) -> dict:
     }
 
 
+def affected_targets(staged: bool, base: str | None) -> list[str]:
+    """Return targets whose Mojo files, Lean models, or oracle/drivers changed."""
+    if staged:
+        cmd = ["git", "diff", "--cached", "--name-only"]
+    elif base:
+        cmd = ["git", "diff", "--name-only", base]
+    else:
+        cmd = ["git", "status", "--porcelain"]
+    r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    if r.returncode != 0:
+        return list(TARGETS)
+    changed: set[str] = set()
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        p = line[3:].strip().split(" -> ")[-1] if (not staged and not base) else line.strip()
+        changed.add(p)
+    if not changed:
+        return []
+    # Shared core / oracle / harness changes affect every target.
+    if any(
+        p in ("formal/Tempo/Core.lean", "formal/Oracle/Main.lean", "formal/Oracle/Registry.lean")
+        or p.startswith("formal/difftest/")
+        for p in changed
+    ):
+        return list(TARGETS)
+    out = []
+    for name, meta in TARGETS.items():
+        lean_path = f"formal/{meta['lean']}"
+        if lean_path in changed or any(m in changed for m in meta["mojo"]):
+            out.append(name)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="Differential tester: Lean 4 oracle vs Mojo tempo")
     ap.add_argument("--targets", help="Comma-separated target list (default: all)")
+    ap.add_argument("--affected", action="store_true", help="Run only targets affected by changed files")
+    ap.add_argument("--staged", action="store_true", help="With --affected: inspect staged index")
+    ap.add_argument("--base", help="With --affected: diff against git revision (e.g. HEAD)")
     ap.add_argument("--cases", type=int, default=0, help="Cases per target (0 = target default)")
     ap.add_argument("--seed", type=int, default=20261221, help="PRNG seed")
     ap.add_argument("--quick", action="store_true", help="Run 80 cases per target")
@@ -720,6 +762,14 @@ def main():
         bad = [t for t in selected if t not in TARGETS]
         if bad:
             raise SystemExit(f"difftest: unknown targets: {bad}")
+    elif args.affected:
+        selected = affected_targets(staged=args.staged, base=args.base)
+        if not selected:
+            if args.json:
+                print(json.dumps({"seed": args.seed, "results": []}, indent=2))
+            else:
+                print("difftest: no affected targets")
+            return 0
 
     build_oracle()
     results = []

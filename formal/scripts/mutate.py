@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mutation testing harness for tempo's formally verified kernels & RFC codecs.
 
-Injects 21 targeted, realistic, subtle single-point faults across all 7 verified
-domains (3 mutants per domain), runs the corresponding Lean-vs-Mojo differential
+Injects 25 targeted, realistic, subtle single-point faults across all 7 verified
+domains, runs the corresponding Lean-vs-Mojo differential
 test target (`formal/difftest/run.py --targets <target> --quick`), and verifies
 a 100% mutant kill rate (every mutant MUST cause a difftest failure).
 
@@ -125,6 +125,15 @@ MUTANTS: list[Mutant] = [
         target="rfc3339_parse",
         description="Accept invalid +24:00 timezone offset in RFC 3339",
     ),
+    Mutant(
+        id="rfc3339_reject_compact_offset",
+        domain="Rfc3339",
+        file="tempo/_codec.mojo",
+        old="            elif allow_compact_offset and rem == 5:  # ISO 8601 ±HHMM",
+        new="            elif rem == 5:  # ISO 8601 ±HHMM",
+        target="rfc3339_parse",
+        description="Accept colonless ±HHMM in strict RFC 3339 §5.6",
+    ),
     # ── 4. RFC 9557 IXDTF critical flags & offset reconciliation ────────────
     Mutant(
         id="rfc9557_critical_flag",
@@ -181,6 +190,24 @@ MUTANTS: list[Mutant] = [
         target="rfc5322_parse",
         description="Break leap-second UTC 23:59:60 validation in RFC 5322/HTTP",
     ),
+    Mutant(
+        id="http_validate_weekday",
+        domain="HttpDate",
+        file="tempo/_codec.mojo",
+        old="    if (\n        n == 29\n        and _is_short_weekday(b, 0)",
+        new="    if (\n        n == 29\n        and True",
+        target="http_date_parse",
+        description="Skip weekday validation on IMF-fixdate fast path (RFC 9110 §5.6.7)",
+    ),
+    Mutant(
+        id="http_require_day_sep",
+        domain="HttpDate",
+        file="tempo/_codec.mojo",
+        old="    elif not _require_spaces(b, pos):\n        raise Error(\n            \"tempo: expected separator after day in RFC 5322 / HTTP-date: \"",
+        new="    elif False and not _require_spaces(b, pos):\n        raise Error(\n            \"tempo: expected separator after day in RFC 5322 / HTTP-date: \"",
+        target="rfc5322_parse",
+        description="Allow missing FWS separator between day and month (RFC 5322 §3.3)",
+    ),
     # ── 6. RFC 8536 TZif parser & binary search ─────────────────────────────
     Mutant(
         id="tzif_strict_ascending",
@@ -208,6 +235,15 @@ MUTANTS: list[Mutant] = [
         new="            if self.transitions[mid] < utc_secs:",
         target="tzif_parse_resolve",
         description="Off-by-one (< vs <=) at exact transition timestamp in TZif bsearch",
+    ),
+    Mutant(
+        id="tzif_chars_nul",
+        domain="Tzif",
+        file="tempo/tzif.mojo",
+        old="        if data[chars_off + charcnt - 1] != 0:",
+        new="        if False and data[chars_off + charcnt - 1] != 0:",
+        target="tzif_parse_resolve",
+        description="Skip RFC 8536 §3.2 trailing NUL check on TZif designation array",
     ),
     # ── 7. DST civil-to-instant disambiguation ──────────────────────────────
     Mutant(

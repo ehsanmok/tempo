@@ -114,7 +114,9 @@ def _parse_month_abbrev(b: Span[UInt8, _], pos: Int) -> Int:
 
 @always_inline
 def parse_rfc3339_fast(
-    b: Span[UInt8, _], require_tz: Bool
+    b: Span[UInt8, _],
+    require_tz: Bool,
+    allow_compact_offset: Bool = False,
 ) -> Tuple[Int64, Int32, Int32, Bool]:
     """Parse an RFC 3339 / ISO 8601 timestamp using 16-byte SIMD validation.
 
@@ -224,7 +226,7 @@ def parse_rfc3339_fast(
                     return (0, 0, 0, False)
                 oh = Int(h0) * 10 + Int(h1)
                 om = Int(m0) * 10 + Int(m1)
-            elif rem == 5:  # ±HHMM
+            elif allow_compact_offset and rem == 5:  # ISO 8601 ±HHMM
                 var h0 = ptr[unsafe_offset=pos + 1] - 48
                 var h1 = ptr[unsafe_offset=pos + 2] - 48
                 var m0 = ptr[unsafe_offset=pos + 3] - 48
@@ -258,10 +260,12 @@ def parse_rfc3339_fast(
 
 
 def parse_rfc3339_checked(
-    s: StringSpan, require_tz: Bool
+    s: StringSpan,
+    require_tz: Bool,
+    allow_compact_offset: Bool = False,
 ) raises -> Tuple[Int64, Int32, Int32]:
     """Parse RFC 3339 / ISO 8601 with descriptive error messages on failure."""
-    var res = parse_rfc3339_fast(s.as_bytes(), require_tz)
+    var res = parse_rfc3339_fast(s.as_bytes(), require_tz, allow_compact_offset)
     if res[3]:
         return (res[0], res[1], res[2])
 
@@ -501,6 +505,63 @@ def _skip_spaces(b: Span[UInt8, _], mut pos: Int):
         pos += 1
 
 
+@always_inline
+def _require_spaces(b: Span[UInt8, _], mut pos: Int) -> Bool:
+    var start = pos
+    _skip_spaces(b, pos)
+    return pos > start
+
+
+def _is_short_weekday(b: Span[UInt8, _], pos: Int) -> Bool:
+    """Return True if `b[pos..pos+3]` is an English 3-letter weekday name."""
+    if pos + 3 > len(b):
+        return False
+    return (
+        _match_ci3(b, pos, 109, 111, 110)  # mon
+        or _match_ci3(b, pos, 116, 117, 101)  # tue
+        or _match_ci3(b, pos, 119, 101, 100)  # wed
+        or _match_ci3(b, pos, 116, 104, 117)  # thu
+        or _match_ci3(b, pos, 102, 114, 105)  # fri
+        or _match_ci3(b, pos, 115, 97, 116)  # sat
+        or _match_ci3(b, pos, 115, 117, 110)  # sun
+    )
+
+
+def _match_ci_word(
+    b: Span[UInt8, _], start: Int, length: Int, target: StringLiteral
+) -> Bool:
+    var tb = StringSpan(target).as_bytes()
+    if length != len(tb) or start + length > len(b):
+        return False
+    for i in range(length):
+        if _ascii_lower(b[start + i]) != tb[i]:
+            return False
+    return True
+
+
+def _is_valid_weekday_token(b: Span[UInt8, _], start: Int, end: Int) -> Bool:
+    """Validate short (`Mon`..`Sun`) or RFC 850 full (`Monday`..`Sunday`) weekday.
+    """
+    var length = end - start
+    if length == 3:
+        return _is_short_weekday(b, start)
+    if length == 6:
+        return (
+            _match_ci_word(b, start, 6, "monday")
+            or _match_ci_word(b, start, 6, "friday")
+            or _match_ci_word(b, start, 6, "sunday")
+        )
+    if length == 7:
+        return _match_ci_word(b, start, 7, "tuesday")
+    if length == 8:
+        return _match_ci_word(b, start, 8, "thursday") or _match_ci_word(
+            b, start, 8, "saturday"
+        )
+    if length == 9:
+        return _match_ci_word(b, start, 9, "wednesday")
+    return False
+
+
 def _skip_optional_rfc5322_comment(b: Span[UInt8, _], mut pos: Int) raises:
     """Skip trailing whitespace and optional parenthesized RFC 5322 comment."""
     var n = len(b)
@@ -642,6 +703,7 @@ def parse_http_or_rfc2822(
     # Fast path for canonical 29-byte IMF-fixdate: "Sun, 06 Nov 1994 08:49:37 GMT".
     if (
         n == 29
+        and _is_short_weekday(b, 0)
         and b[3] == 44
         and b[4] == 32
         and b[7] == 32
@@ -691,67 +753,106 @@ def parse_http_or_rfc2822(
                 )
                 return (total, 0)
 
-    var comma_pos = -1
-    for i in range(pos, n):
-        if b[i] == 44:  # ','
-            comma_pos = i
-            break
+    # Optional weekday prefix: either comma-terminated ("Sun, " / "Sunday, ")
+    # or whitespace-terminated asctime ("Sun Nov  6 08:49:37 1994").
+    var first = b[pos]
+    if not (first >= 48 and first <= 57):
+        var sep_idx = -1
+        var is_asc = False
+        for i in range(pos, n):
+            var ch = b[i]
+            if ch == 44:  # ','
+                sep_idx = i
+                is_asc = False
+                break
+            if ch == 32 or ch == 9:  # SP / HTAB
+                sep_idx = i
+                is_asc = True
+                break
+        if sep_idx < 0:
+            raise Error(
+                "tempo: invalid weekday in RFC 5322 / HTTP-date: " + String(s)
+            )
+        if is_asc:
+            # ANSI C asctime format: "Sun Nov  6 08:49:37 1994".
+            if sep_idx != pos + 3 or not _is_short_weekday(b, pos):
+                raise Error(
+                    "tempo: invalid weekday in asctime date: " + String(s)
+                )
+            pos = sep_idx + 1
+            _skip_spaces(b, pos)
+            var mon = _parse_month_abbrev(b, pos)
+            if mon < 1:
+                raise Error(
+                    "tempo: invalid month in asctime date: " + String(s)
+                )
+            pos += 3
+            if not _require_spaces(b, pos):
+                raise Error(
+                    "tempo: expected space after month in asctime date: "
+                    + String(s)
+                )
+            var d_res = _read_int(b, pos, 2)
+            if d_res[1] == 0:
+                raise Error("tempo: invalid day in asctime date: " + String(s))
+            if not _require_spaces(b, pos):
+                raise Error(
+                    "tempo: expected space after day in asctime date: "
+                    + String(s)
+                )
+            var h_res = _read_int(b, pos, 2)
+            if h_res[1] != 2 or pos >= n or b[pos] != 58:
+                raise Error("tempo: invalid hour in asctime date: " + String(s))
+            pos += 1
+            var m_res = _read_int(b, pos, 2)
+            if m_res[1] != 2 or pos >= n or b[pos] != 58:
+                raise Error(
+                    "tempo: invalid minute in asctime date: " + String(s)
+                )
+            pos += 1
+            var s_res = _read_int(b, pos, 2)
+            if s_res[1] != 2:
+                raise Error(
+                    "tempo: invalid second in asctime date: " + String(s)
+                )
+            if not _require_spaces(b, pos):
+                raise Error(
+                    "tempo: expected space before year in asctime date: "
+                    + String(s)
+                )
+            var y_res = _read_int(b, pos, 4)
+            if y_res[1] != 4:
+                raise Error("tempo: invalid year in asctime date: " + String(s))
+            _skip_spaces(b, pos)
+            if pos != n:
+                raise Error(
+                    "tempo: trailing bytes in asctime date: " + String(s)
+                )
+            var y = Int64(y_res[0])
+            var d = d_res[0]
+            var asc_sec = s_res[0]
+            if (
+                d < 1
+                or d > days_in_month(y, mon)
+                or h_res[0] > 23
+                or m_res[0] > 59
+                or asc_sec > 60
+                or (asc_sec == 60 and (h_res[0] != 23 or m_res[0] != 59))
+            ):
+                raise Error("tempo: out-of-range asctime date: " + String(s))
+            if asc_sec == 60:
+                asc_sec = 59
+            return (
+                ymd_to_days(y, mon, d) * _SECS_PER_DAY
+                + Int64(h_res[0] * 3600 + m_res[0] * 60 + asc_sec),
+                0,
+            )
 
-    # ANSI C asctime format: "Sun Nov  6 08:49:37 1994".
-    if comma_pos < 0 and (
-        (b[pos] >= 65 and b[pos] <= 90) or (b[pos] >= 97 and b[pos] <= 122)
-    ):
-        pos += 3
-        _skip_spaces(b, pos)
-        var mon = _parse_month_abbrev(b, pos)
-        if mon < 1:
-            raise Error("tempo: invalid month in asctime date: " + String(s))
-        pos += 3
-        _skip_spaces(b, pos)
-        var d_res = _read_int(b, pos, 2)
-        if d_res[1] == 0:
-            raise Error("tempo: invalid day in asctime date: " + String(s))
-        _skip_spaces(b, pos)
-        var h_res = _read_int(b, pos, 2)
-        if h_res[1] != 2 or pos >= n or b[pos] != 58:
-            raise Error("tempo: invalid hour in asctime date: " + String(s))
-        pos += 1
-        var m_res = _read_int(b, pos, 2)
-        if m_res[1] != 2 or pos >= n or b[pos] != 58:
-            raise Error("tempo: invalid minute in asctime date: " + String(s))
-        pos += 1
-        var s_res = _read_int(b, pos, 2)
-        if s_res[1] != 2:
-            raise Error("tempo: invalid second in asctime date: " + String(s))
-        _skip_spaces(b, pos)
-        var y_res = _read_int(b, pos, 4)
-        if y_res[1] != 4:
-            raise Error("tempo: invalid year in asctime date: " + String(s))
-        _skip_spaces(b, pos)
-        if pos != n:
-            raise Error("tempo: trailing bytes in asctime date: " + String(s))
-        var y = Int64(y_res[0])
-        var d = d_res[0]
-        var asc_sec = s_res[0]
-        if (
-            d < 1
-            or d > days_in_month(y, mon)
-            or h_res[0] > 23
-            or m_res[0] > 59
-            or asc_sec > 60
-            or (asc_sec == 60 and (h_res[0] != 23 or m_res[0] != 59))
-        ):
-            raise Error("tempo: out-of-range asctime date: " + String(s))
-        if asc_sec == 60:
-            asc_sec = 59
-        return (
-            ymd_to_days(y, mon, d) * _SECS_PER_DAY
-            + Int64(h_res[0] * 3600 + m_res[0] * 60 + asc_sec),
-            0,
-        )
-
-    if comma_pos >= 0:
-        pos = comma_pos + 1
+        if not _is_valid_weekday_token(b, pos, sep_idx):
+            raise Error(
+                "tempo: invalid weekday in RFC 5322 / HTTP-date: " + String(s)
+            )
+        pos = sep_idx + 1
         _skip_spaces(b, pos)
 
     var d_res = _read_int(b, pos, 2)
@@ -762,8 +863,11 @@ def parse_http_or_rfc2822(
     var is_rfc850 = pos < n and b[pos] == 45  # '-'
     if is_rfc850:
         pos += 1
-    else:
-        _skip_spaces(b, pos)
+    elif not _require_spaces(b, pos):
+        raise Error(
+            "tempo: expected separator after day in RFC 5322 / HTTP-date: "
+            + String(s)
+        )
 
     var mon = _parse_month_abbrev(b, pos)
     if mon < 1:
@@ -776,8 +880,11 @@ def parse_http_or_rfc2822(
         if pos >= n or b[pos] != 45:
             raise Error("tempo: expected '-' in RFC 850 date: " + String(s))
         pos += 1
-    else:
-        _skip_spaces(b, pos)
+    elif not _require_spaces(b, pos):
+        raise Error(
+            "tempo: expected separator after month in RFC 5322 / HTTP-date: "
+            + String(s)
+        )
 
     var y_res = _read_int(b, pos, 4)
     if y_res[1] != 2 and y_res[1] != 4:
@@ -786,7 +893,11 @@ def parse_http_or_rfc2822(
     if y_res[1] == 2:
         year = (2000 + year) if year < 50 else (1900 + year)
 
-    _skip_spaces(b, pos)
+    if not _require_spaces(b, pos):
+        raise Error(
+            "tempo: expected separator after year in RFC 5322 / HTTP-date: "
+            + String(s)
+        )
     var h_res = _read_int(b, pos, 2)
     if h_res[1] != 2 or pos >= n or b[pos] != 58:
         raise Error("tempo: invalid hour in RFC 2822 / HTTP-date: " + String(s))
@@ -807,7 +918,11 @@ def parse_http_or_rfc2822(
         sec_val = s_res[0]
     elif strict_http:
         raise Error("tempo: HTTP-date requires seconds: " + String(s))
-    _skip_spaces(b, pos)
+    if not _require_spaces(b, pos):
+        raise Error(
+            "tempo: expected space before timezone in RFC 5322 / HTTP-date: "
+            + String(s)
+        )
 
     var off = _parse_rfc2822_tz(b, pos, strict_http=strict_http)
 

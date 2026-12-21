@@ -107,6 +107,9 @@ def test_rfc3339_invalid_vectors() raises:
     invalids.append("2026-04-06T00:00:00+00:60")
     invalids.append("202a-04-06T00:00:00Z")
     invalids.append("2026-04-06T00:00:00+05:3")
+    # RFC 3339 §5.6 strictly requires ±HH:MM (colonless ±HHMM is ISO 8601 only)
+    invalids.append("2026-07-04T12:34:56+0530")
+    invalids.append("2026-07-04T12:34:56-0400")
 
     for i in range(len(invalids)):
         var res = Timestamp.try_parse_rfc3339(invalids[i])
@@ -154,6 +157,24 @@ def test_http_date_and_rfc2822() raises:
     assert_false(
         Bool(Timestamp.try_parse_http_date("Mon, 06 Apr 2026 10:30:00 EDT"))
     )
+    # RFC 9110 §5.6.7 & RFC 5322 §3.3 require valid weekday names and field separators
+    assert_false(
+        Bool(Timestamp.try_parse_http_date("XXX, 06 Nov 1994 08:49:37 GMT"))
+    )
+    assert_false(
+        Bool(Timestamp.try_parse_http_date("ZZZ Nov  6 08:49:37 1994"))
+    )
+    assert_false(Bool(Timestamp.try_parse_http_date("6Nov199408:49:37GMT")))
+    var bad_rfc5322 = List[String]()
+    bad_rfc5322.append("Foo, 06 Apr 2026 14:30:00 +0000")
+    bad_rfc5322.append("6Apr202610:00+0000")
+    for i in range(len(bad_rfc5322)):
+        var raised = False
+        try:
+            _ = Timestamp.parse_rfc2822(bad_rfc5322[i])
+        except:
+            raised = True
+        assert_true(raised)
 
     # Non-raising try_parse_http_date
     assert_false(Bool(Timestamp.try_parse_http_date("not a date")))
