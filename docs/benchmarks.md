@@ -44,10 +44,10 @@ python3 benchmark/bench_cpython.py
 
 ### Test machine
 
-- **CPU:** Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 768 KiB L1d, 32 MiB L2, 105 MiB L3)
-- **Memory:** 123 GiB RAM
-- **OS:** Linux `6.12.113-138.209.amzn2023.x86_64`
-- **Toolchains:** Mojo `1.3.0 (421b1046)`, CPython `3.10.12`
+- CPU: Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 768 KiB L1d, 32 MiB L2, 105 MiB L3)
+- Memory: 123 GiB RAM
+- OS: Linux `6.12.113-138.209.amzn2023.x86_64`
+- Toolchains: Mojo `1.3.0 (421b1046)`, CPython `3.10.12`
 
 ## Where the gains come from
 

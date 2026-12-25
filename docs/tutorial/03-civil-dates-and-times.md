@@ -7,7 +7,7 @@ summary: Calendar arithmetic with Date, Time, DateTime and Weekday, which carry 
 
 # 3. Civil dates and times
 
-"Invoice on the last day of each month" and "the shop opens at 08:30" are statements about a calendar and a clock face, not about one moment on the timeline. `Date`, `Time`, `DateTime` and `Weekday` hold such values and never apply a time zone.
+"Invoice on the last day of each month" and "the shop opens at 08:30" are statements about a calendar and a clock face. `Date`, `Time`, `DateTime` and `Weekday` hold such values and never apply a time zone.
 
 ![How civil values become an instant](../diagrams/civil-to-instant.excalidraw.svg)
 
@@ -60,7 +60,7 @@ and back:       2021-01-01
 tempo: invalid date 2026-02-29 (2026 is not a leap year)
 ```
 
-When the target month is too short, `add_months` and `add_years` use its last day. This makes the operation lossy, as the two "+2" lines show: adding two months at once and adding one month twice give different dates. For a monthly schedule, compute every date from the original start (`start.add_months(n)`).
+When the target month is too short, `add_months` and `add_years` use its last day. This makes the operation lossy, as the `+2 months` and `+1 then +1` lines show: adding two months at once and adding one month twice give different dates. For a monthly schedule, compute every date from the original start (`start.add_months(n)`).
 
 `Date.new` validates its fields and raises on a date that does not exist. `next_weekday` is strictly after the date it starts from. The ISO week-numbering year can differ from the calendar year, as it does on 1 January 2021.
 

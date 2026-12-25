@@ -36,7 +36,7 @@ reverse:       None
 
 The program prints comparisons because the measured time differs from run to run. `print(took)` would show the reading itself.
 
-`Instant` is deliberately opaque: it has no date, no formatting to a calendar, and no conversion to `Timestamp`. The only useful things to do with two of them are to compare them and to subtract them. `checked_duration_since` returns `None` when the argument is later than the receiver, where plain subtraction would give a negative `Duration`.
+`Instant` is deliberately opaque and has no calendar meaning. With two of them you compare or subtract. `checked_duration_since` returns `None` when the argument is later than the receiver, where plain subtraction would give a negative `Duration`.
 
 `sleep()` takes a `Duration`. It returns at once for zero or negative values.
 

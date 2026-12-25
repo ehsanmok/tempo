@@ -54,7 +54,7 @@ The program builds its `Timestamp` from calendar fields so that the output is th
 
 A `Timestamp` holds whole seconds since 1970-01-01T00:00:00Z plus a nanosecond remainder. `Timestamp - Timestamp` gives a `Duration`, and `Timestamp + Duration` gives a `Timestamp`. Truncation rounds down to the start of the minute or day, which is what you want for time-series buckets.
 
-An `Offset` changes how the instant is written, not which instant it is. The last line is the same moment as the first, shown five and a half hours ahead of UTC.
+An `Offset` only changes how the instant is written. The last line is the same moment as the first, shown five and a half hours ahead of UTC.
 
 ## Durations
 
