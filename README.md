@@ -143,7 +143,7 @@ Measured on x86_64 Linux (`Mojo 1.3.0`) with runtime inputs guarded by `clobber_
 |---|---|
 | [Overview](docs/index.md) | Package layout and type summary |
 | [Getting Started](docs/getting-started.md) | Installation from `mojo-forge`, five-minute tour, local commands |
-| [Tutorial](docs/tutorial.md) | End-to-end walkthrough of timestamps, durations, monotonic deadlines, civil calendars, DST scheduling, collections, and zero-alloc formatting |
+| [Tutorial](docs/tutorial/01-timestamps-and-durations.md) | Six chapters: timestamps and durations, the monotonic clock, civil dates, parsing and formatting, time zones and DST, recipes |
 | [Parsing & Formatting](docs/parsing-and-formatting.md) | Strict RFC 3339 vs. ISO 8601, leap seconds, RFC 9110 HTTP-date, RFC 5322 email dates, `strftime`/`strptime`, duration codecs |
 | [TimeZones & DST](docs/timezones-and-dst.md) | Pure-Mojo TZif loading, post-2038 POSIX TZ rules, gap/fold `Disambiguation`, physical vs. civil arithmetic, RFC 9557 IXDTF |
 | [Formal Verification](docs/formal-verification.md) | FV-first Lean 4 methodology, 34 theorems, `spec.lock`, differential oracle, mutation testing, and bugs caught |

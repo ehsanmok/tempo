@@ -18,7 +18,7 @@ Every calendar conversion, duration normalization rule, RFC parser, TZif validat
 | If you want to | Start here |
 |---|---|
 | Install `tempo` and run your first timestamps, durations, and zones | [Getting Started](getting-started.md) |
-| Walk through every core type, monotonic deadlines, civil calendars, and DST scheduling | [Tutorial](tutorial.md) |
+| Walk through every core type, monotonic deadlines, civil calendars, and DST scheduling | [Tutorial](tutorial/01-timestamps-and-durations.md) |
 | Parse RFC 3339, HTTP-date, RFC 5322, `strptime`, or compile-time literals | [Parsing & Formatting](parsing-and-formatting.md) |
 | Load IANA zones, handle DST gaps/folds, and serialize RFC 9557 IXDTF | [TimeZones & DST](timezones-and-dst.md) |
 | Read how Lean 4 proofs, `spec.lock`, differential testing, and mutation testing verify `tempo` | [Formal Verification](formal-verification.md) |

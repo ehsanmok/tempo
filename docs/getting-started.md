@@ -93,4 +93,4 @@ pixi run formal-check     # Lean 4 proofs, axiom audit, source-hash anchors, spe
 pixi run formal-difftest  # Lean tempo-oracle vs compiled Mojo drivers (3,363 cases)
 ```
 
-Continue to the [Tutorial](tutorial.md) for a walkthrough of every type and common pattern, or read [Formal Verification](formal-verification.md) to see how `tempo` proves its RFC codecs and calendar math in Lean 4.
+Continue to the [Tutorial](tutorial/01-timestamps-and-durations.md) for a walkthrough of every type and common pattern, or read [Formal Verification](formal-verification.md) to see how `tempo` proves its RFC codecs and calendar math in Lean 4.

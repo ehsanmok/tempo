@@ -31,7 +31,7 @@ hide = [
 ]
 links = [
   "Getting Started|/docs/getting-started/index.html",
-  "Tutorial|/docs/tutorial/index.html",
+  "Tutorial|/docs/tutorial/01-timestamps-and-durations/index.html",
   "TimeZones & DST|/docs/timezones-and-dst/index.html",
   "Formal Verification|/docs/formal-verification/index.html",
   "Benchmarks|/docs/benchmarks/index.html",
@@ -40,7 +40,7 @@ links = [
 [pages]
 dir = "docs"
 title = "Docs"
-sections = ["Getting Started", "Guides", "Reference"]
+sections = ["Getting Started", "Tutorial", "Guides", "Reference"]
 
 [llms]
 enabled = true
