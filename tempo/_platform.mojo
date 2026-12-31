@@ -1,7 +1,8 @@
-"""Zero-dependency POSIX platform layer for clocks, sleep, env, and file I/O.
+"""POSIX platform layer for clocks, sleep, env, and file I/O.
 
-Wraps direct POSIX libc calls that work across 64-bit Linux (x86_64, aarch64),
-macOS (arm64), and BSD targets:
+Calls POSIX functions through the shared declarations in `libc`, except
+`getenv`. They work across 64-bit Linux (x86_64, aarch64), macOS (arm64), and
+BSD targets:
 
 - `clock_gettime(2)` for wall-clock (`CLOCK_REALTIME`) and monotonic
   (`CLOCK_MONOTONIC`) nanosecond timestamps, plus Linux coarse fast clocks.
@@ -11,8 +12,10 @@ macOS (arm64), and BSD targets:
 """
 
 from std.collections import Array, List, Optional
-from std.ffi import external_call
+from std.ffi import CStringSpan, c_char, external_call
 from std.sys.info import CompilationTarget
+
+import libc
 
 # POSIX clock identifiers across Linux, macOS, and BSD.
 comptime _CLOCK_REALTIME: Int32 = 0
@@ -48,7 +51,7 @@ struct _Timespec:
 def realtime_now() -> Tuple[Int64, Int32]:
     """Return current UTC wall-clock `(secs, nsecs)` via `CLOCK_REALTIME`."""
     var ts = _Timespec()
-    _ = external_call["clock_gettime", Int32](_CLOCK_REALTIME, Pointer(to=ts))
+    _ = libc.clock_gettime(_CLOCK_REALTIME, Pointer(to=ts))
     return (ts.tv_sec, Int32(ts.tv_nsec))
 
 
@@ -57,9 +60,7 @@ def realtime_now_coarse() -> Tuple[Int64, Int32]:
     """Return fast coarse UTC `(secs, nsecs)` (`CLOCK_REALTIME_COARSE` on Linux).
     """
     var ts = _Timespec()
-    _ = external_call["clock_gettime", Int32](
-        _CLOCK_REALTIME_COARSE, Pointer(to=ts)
-    )
+    _ = libc.clock_gettime(_CLOCK_REALTIME_COARSE, Pointer(to=ts))
     return (ts.tv_sec, Int32(ts.tv_nsec))
 
 
@@ -67,7 +68,7 @@ def realtime_now_coarse() -> Tuple[Int64, Int32]:
 def monotonic_now() -> Tuple[Int64, Int32]:
     """Return current monotonic `(secs, nsecs)` via `CLOCK_MONOTONIC`."""
     var ts = _Timespec()
-    _ = external_call["clock_gettime", Int32](_CLOCK_MONOTONIC, Pointer(to=ts))
+    _ = libc.clock_gettime(_CLOCK_MONOTONIC, Pointer(to=ts))
     return (ts.tv_sec, Int32(ts.tv_nsec))
 
 
@@ -76,9 +77,7 @@ def monotonic_now_coarse() -> Tuple[Int64, Int32]:
     """Return fast coarse monotonic `(secs, nsecs)` (`CLOCK_MONOTONIC_COARSE` on Linux).
     """
     var ts = _Timespec()
-    _ = external_call["clock_gettime", Int32](
-        _CLOCK_MONOTONIC_COARSE, Pointer(to=ts)
-    )
+    _ = libc.clock_gettime(_CLOCK_MONOTONIC_COARSE, Pointer(to=ts))
     return (ts.tv_sec, Int32(ts.tv_nsec))
 
 
@@ -90,9 +89,7 @@ def sleep_ns(secs: Int64, nsecs: Int32):
     var req = _Timespec(secs, Int64(nsecs))
     var rem = _Timespec()
     while True:
-        var rc = external_call["nanosleep", Int32](
-            Pointer(to=req), Pointer(to=rem)
-        )
+        var rc = libc.nanosleep(Pointer(to=req), Pointer(to=rem))
         if rc == 0:
             break
         if rem.tv_sec <= 0 and rem.tv_nsec <= 0:
@@ -160,8 +157,12 @@ def readlink_path(path: StringSpan) -> Optional[String]:
     """Read a POSIX symlink target via `readlink(2)`."""
     var c_path = _to_cstr(path)
     var buf = Array[UInt8, 1024](uninitialized=True)
-    var n = external_call["readlink", Int64](
-        c_path.unsafe_ptr(), buf.unsafe_ptr(), Int64(1024)
+    var n = libc.readlink(
+        CStringSpan(
+            unsafe_from_ptr=c_path.unsafe_ptr().unsafe_bitcast[c_char]()
+        ),
+        buf.unsafe_ptr(),
+        1024,
     )
     if n <= 0:
         return None

@@ -56,7 +56,7 @@ def main() raises:
 
 ## What tempo provides
 
-`tempo` is written in pure Mojo with direct POSIX `libc` calls (`clock_gettime`, `nanosleep`, `readlink`, `getenv`) and no external runtime libraries. Packages build on `linux-64`, `linux-aarch64`, and `osx-arm64`.
+`tempo` is written in pure Mojo with direct POSIX `libc` calls (`clock_gettime`, `nanosleep`, `readlink`, `getenv`) and no external runtime libraries. The C declarations come from the source-only [`libc`](https://github.com/magmalake/libc.mojo) package, so `tempo` can share a program with other libraries that call the same functions. Packages build on `linux-64`, `linux-aarch64`, and `osx-arm64`.
 
 - `Timestamp`, `Duration`, and `Instant` are normalized 16-byte `(Int64, Int32)` structs with branchless arithmetic (0.62 ns), SIMD hashing (2.18 ns, usable directly in `Dict` and `Set`), Linux `CLOCK_*_COARSE` vDSO reads (3.5 ns), and `EINTR`-safe `sleep()`.
 - `Date`, `Time`, `DateTime`, and `Weekday` are explicitly naive civil calendar types backed by branchless Neri-Schneider Euclidean Affine Function (EAF) arithmetic (2.4 ns `days_to_ymd`, 0.29 ns `ymd_to_days`). The test suite sweeps all 3,652,425 days from `0000-01-01` through `9999-12-31`, and calendar arithmetic clamps overflowing month ends (`Jan 31 + 1 month -> Feb 28/29`).
