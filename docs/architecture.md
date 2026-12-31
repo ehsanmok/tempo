@@ -15,7 +15,7 @@ summary: Module layout, normalized 16-byte representation, Neri-Schneider EAF ca
 
 | Module | Visibility | Responsibility | Lean 4 model |
 |---|---|---|---|
-| `_platform.mojo` | Internal | Direct POSIX `libc` FFI: `clock_gettime` (fine and Linux `*_COARSE` vDSO), `nanosleep` with `EINTR` retry, `getenv`, `readlink`, and bounded stdlib file reads | n/a |
+| `_platform.mojo` | Internal | POSIX FFI through the shared `libc` declarations: `clock_gettime` (fine and Linux `*_COARSE` vDSO), `nanosleep` with `EINTR` retry, `getenv`, `readlink`, and bounded stdlib file reads | n/a |
 | `_calendar.mojo` | Internal | Branchless Neri-Schneider EAF Gregorian math, ISO 8601 week dates, `nth_weekday_of_month`, and 200-byte `_DIGIT_PAIRS` ASCII table | `Tempo/Calendar.lean` |
 | `duration.mojo` | Public | Normalized 16-byte signed nanosecond `Duration`, compact and ISO 8601 codecs | `Tempo/Duration.lean` |
 | `instant.mojo` | Public | Monotonic `Instant` (`CLOCK_MONOTONIC`) and `sleep()` | n/a |
