@@ -1,8 +1,7 @@
 """POSIX platform layer for clocks, sleep, env, and file I/O.
 
-Calls POSIX functions through the shared declarations in `libc`, except
-`getenv`. They work across 64-bit Linux (x86_64, aarch64), macOS (arm64), and
-BSD targets:
+Calls POSIX functions through the shared declarations in `libc`. They work
+across 64-bit Linux (x86_64, aarch64), macOS (arm64), and BSD targets:
 
 - `clock_gettime(2)` for wall-clock (`CLOCK_REALTIME`) and monotonic
   (`CLOCK_MONOTONIC`) nanosecond timestamps, plus Linux coarse fast clocks.
@@ -12,7 +11,7 @@ BSD targets:
 """
 
 from std.collections import Array, List, Optional
-from std.ffi import CStringSpan, c_char, external_call
+from std.ffi import CStringSpan, c_char
 from std.sys.info import CompilationTarget
 
 import libc
@@ -122,12 +121,14 @@ def string_from_bytes[
 def get_env(name: StringSpan) -> Optional[String]:
     """Read a POSIX environment variable via `getenv(3)`."""
     var c_name = _to_cstr(name)
-    var opt_ptr = external_call[
-        "getenv", Optional[Pointer[UInt8, ImmAnyOrigin]]
-    ](c_name.unsafe_ptr())
+    var opt_ptr = libc.getenv(
+        CStringSpan(
+            unsafe_from_ptr=c_name.unsafe_ptr().unsafe_bitcast[c_char]()
+        )
+    )
     if not opt_ptr:
         return None
-    var ptr = opt_ptr.value()
+    var ptr = opt_ptr.value().unsafe_bitcast[UInt8]()
     var length = 0
     while ptr[unsafe_offset=length] != 0:
         length += 1
